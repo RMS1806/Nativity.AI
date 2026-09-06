@@ -620,7 +620,11 @@ Return up to {target_count} clips ordered by engagement potential (best first). 
                 print(f"[Shorts] Got {len(clips)} clip suggestions")
                 return clips
             except Exception as e:
+                err_str = str(e).lower()
                 print(f"[Shorts] Attempt {attempt} failed: {e}")
+                if any(k in err_str for k in ["resourceexhausted", "429", "quota"]):
+                    print("[Shorts] Quota exhausted — not retrying")
+                    return []
                 if attempt < MAX_RETRIES:
                     time.sleep(15 * attempt)
         return []
