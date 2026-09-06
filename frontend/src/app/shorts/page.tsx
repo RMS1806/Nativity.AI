@@ -67,6 +67,44 @@ function formatDuration(startS: number, endS: number): string {
     return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
+// ── Video player modal ────────────────────────────────────────────────────────
+
+function VideoModal({ url, title, onClose }: { url: string; title: string; onClose: () => void }) {
+    return (
+        <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            style={{ backgroundColor: 'rgba(26,26,26,0.8)' }}
+            onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+        >
+            <motion.div
+                initial={{ opacity: 0, scale: 0.95 }}
+                animate={{ opacity: 1, scale: 1 }}
+                className="w-full max-w-2xl bg-white neo-border overflow-hidden"
+                style={{ boxShadow: '8px 8px 0px 0px #1A1A1A' }}
+            >
+                <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '2px solid #1A1A1A' }}>
+                    <p className="font-bold font-headline text-[#1A1A1A] truncate pr-4">{title}</p>
+                    <button
+                        onClick={onClose}
+                        className="shrink-0 p-1.5 neo-border bg-white hover:bg-[#eee7df] transition-colors"
+                    >
+                        <X className="w-4 h-4" />
+                    </button>
+                </div>
+                <div className="bg-black">
+                    <video
+                        src={url}
+                        controls
+                        autoPlay
+                        className="w-full max-h-[60vh]"
+                        style={{ display: 'block' }}
+                    />
+                </div>
+            </motion.div>
+        </div>
+    );
+}
+
 // ── Language picker modal ─────────────────────────────────────────────────────
 
 function LocalizeModal({
@@ -184,6 +222,7 @@ function ClipCard({
 }) {
     const [deleting, setDeleting] = useState(false);
     const [showLocalize, setShowLocalize] = useState(false);
+    const [showVideo, setShowVideo] = useState(false);
     const api = useAuthenticatedApi();
 
     const handleDelete = async () => {
@@ -208,6 +247,13 @@ function ClipCard({
 
     return (
         <>
+            {showVideo && clip.clip_url && (
+                <VideoModal
+                    url={clip.clip_url}
+                    title={clip.title}
+                    onClose={() => setShowVideo(false)}
+                />
+            )}
             {showLocalize && clip.clip_url && (
                 <LocalizeModal
                     clipUrl={clip.clip_url}
@@ -241,11 +287,9 @@ function ClipCard({
                     <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
                         {clip.clip_url && (
                             <>
-                                {/* View button — opens in new tab */}
-                                <motion.a
-                                    href={clip.clip_url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
+                                {/* View button — opens inline video modal */}
+                                <motion.button
+                                    onClick={() => setShowVideo(true)}
                                     whileHover={{ y: -2 }}
                                     whileTap={{ y: 1 }}
                                     className="w-8 h-8 flex items-center justify-center neo-border bg-white text-[#1A1A1A] hover:bg-[#eee7df] transition-colors"
@@ -253,8 +297,8 @@ function ClipCard({
                                     title="View clip"
                                 >
                                     <Play className="w-4 h-4" />
-                                </motion.a>
-                                {/* Download button — forces download */}
+                                </motion.button>
+                                {/* Download button — forces file download */}
                                 <motion.button
                                     onClick={handleDownload}
                                     whileHover={{ y: -2 }}
@@ -294,6 +338,51 @@ function ClipCard({
                 </div>
             </motion.div>
         </>
+    );
+}
+
+// ── Generating placeholder card ───────────────────────────────────────────────
+
+function GeneratingCard({ filename }: { filename: string }) {
+    return (
+        <motion.div
+            initial={{ opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="p-5 bg-white neo-border"
+            style={{ boxShadow: '4px 4px 0px 0px #1A1A1A' }}
+        >
+            <div className="flex items-start gap-4">
+                <div
+                    className="w-12 h-12 neo-border flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: '#F3EDFF' }}
+                >
+                    <Loader2 className="w-6 h-6 text-[#8127cf] animate-spin" />
+                </div>
+                <div className="flex-1 min-w-0">
+                    <h3 className="font-bold text-[#1A1A1A] truncate font-headline">{filename || 'Video'}</h3>
+                    <div className="flex items-center gap-2 mt-1">
+                        <span
+                            className="px-2 py-0.5 font-mono-label text-[11px] neo-border text-white font-bold"
+                            style={{ backgroundColor: '#8127cf', borderRadius: '9999px' }}
+                        >
+                            Generating
+                        </span>
+                        <span className="font-mono-label text-xs text-[#5c403d]">
+                            Analysing video &amp; extracting clips…
+                        </span>
+                    </div>
+                    {/* Animated progress bar */}
+                    <div className="mt-3 w-full h-1.5 neo-border bg-[#eee7df] overflow-hidden">
+                        <motion.div
+                            className="h-full"
+                            style={{ backgroundColor: '#9c48ea' }}
+                            animate={{ x: ['-100%', '100%'] }}
+                            transition={{ repeat: Infinity, duration: 1.6, ease: 'easeInOut' }}
+                        />
+                    </div>
+                </div>
+            </div>
+        </motion.div>
     );
 }
 
@@ -368,11 +457,13 @@ export default function ShortsPage() {
 
     // Pending jobs: source_job_ids that are currently being generated
     const [pendingJobIds, setPendingJobIds] = useState<Set<string>>(new Set());
+    const [pendingJobsList, setPendingJobsList] = useState<PendingJob[]>([]);
+    const [pendingUploadCount, setPendingUploadCount] = useState(0);
 
     // Check localStorage for pending generations and prune ones that now have sources
     const syncPending = useCallback((sourcesLoaded: ShortsSource[]) => {
         const jobs = getPendingJobs();
-        if (jobs.length === 0 && getPendingUploads().length === 0) return;
+        const uploads = getPendingUploads();
 
         const sourceIds = new Set(sourcesLoaded.map(s => s.source_job_id));
 
@@ -380,15 +471,17 @@ export default function ShortsPage() {
         const stillPending = jobs.filter(j => !sourceIds.has(j.job_id));
         localStorage.setItem(PENDING_JOBS_KEY, JSON.stringify(stillPending));
 
-        const pendingIds = new Set(stillPending.map(j => j.job_id));
-
         // Pending uploads (from /shorts-upload) don't have job_ids yet —
         // clear them once any new source appears (rough heuristic)
-        if (getPendingUploads().length > 0 && sourcesLoaded.length > 0) {
+        let uploadCount = uploads.length;
+        if (uploadCount > 0 && sourcesLoaded.length > 0) {
             clearPendingUploads();
+            uploadCount = 0;
         }
 
-        setPendingJobIds(pendingIds);
+        setPendingJobIds(new Set(stillPending.map(j => j.job_id)));
+        setPendingJobsList(stillPending);
+        setPendingUploadCount(uploadCount);
     }, []);
 
     const fetchSources = useCallback(async () => {
@@ -418,6 +511,15 @@ export default function ShortsPage() {
             setLoadingClips(false);
         }
     }, [api]);
+
+    // Seed pending state immediately from localStorage so cards appear before the first fetch
+    useEffect(() => {
+        const jobs = getPendingJobs();
+        const uploads = getPendingUploads();
+        setPendingJobIds(new Set(jobs.map(j => j.job_id)));
+        setPendingJobsList(jobs);
+        setPendingUploadCount(uploads.length);
+    }, []);
 
     useEffect(() => { fetchSources(); }, [fetchSources]);
 
@@ -455,7 +557,7 @@ export default function ShortsPage() {
         }
     };
 
-    const hasPendingUploads = getPendingUploads().length > 0;
+    const hasPendingUploads = pendingUploadCount > 0;
     const showGeneratingBanner = pendingJobIds.size > 0 || hasPendingUploads;
 
     const sidebar = (
@@ -581,27 +683,7 @@ export default function ShortsPage() {
                     </div>
                 </motion.div>
 
-                {/* Generating banner */}
-                <AnimatePresence>
-                    {showGeneratingBanner && !selectedSource && (
-                        <motion.div
-                            initial={{ opacity: 0, height: 0 }}
-                            animate={{ opacity: 1, height: 'auto' }}
-                            exit={{ opacity: 0, height: 0 }}
-                            className="mb-4 overflow-hidden"
-                        >
-                            <div
-                                className="flex items-center gap-3 p-3 neo-border font-mono-label text-sm"
-                                style={{ backgroundColor: '#F3EDFF', borderColor: '#8127cf' }}
-                            >
-                                <Loader2 className="w-4 h-4 animate-spin text-[#8127cf] shrink-0" />
-                                <span className="text-[#5c403d]">
-                                    Shorts are being generated in the background — this page refreshes automatically.
-                                </span>
-                            </div>
-                        </motion.div>
-                    )}
-                </AnimatePresence>
+                {/* Generating cards — shown above sources while generation is in-flight */}
 
                 {/* Source list view */}
                 {!selectedSource && (
@@ -660,6 +742,23 @@ export default function ShortsPage() {
                                 </div>
                             </div>
                         )}
+                        {/* Generating placeholder cards for in-flight jobs */}
+                        {!loadingSources && showGeneratingBanner && (
+                            <div className="space-y-3 mb-3">
+                                {/* Jobs triggered from HistoryTable (have job_id + filename) */}
+                                {pendingJobsList
+                                    .filter(j => !sources.some(s => s.source_job_id === j.job_id))
+                                    .map(j => (
+                                        <GeneratingCard key={j.job_id} filename={j.filename} />
+                                    ))
+                                }
+                                {/* Uploads from /shorts-upload (no job_id yet, just count) */}
+                                {Array.from({ length: pendingUploadCount }).map((_, i) => (
+                                    <GeneratingCard key={`upload-${i}`} filename="Uploaded video" />
+                                ))}
+                            </div>
+                        )}
+
                         {!loadingSources && sources.length > 0 && (
                             <div className="space-y-3">
                                 {sources.map(source => (
