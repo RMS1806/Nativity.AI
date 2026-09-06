@@ -2,11 +2,11 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth, UserButton } from '@clerk/nextjs';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
     Scissors, Home, LayoutDashboard, Music,
     Loader2, Download, ChevronLeft, Trash2, Film,
-    AlertCircle, RefreshCw,
+    AlertCircle, RefreshCw, Play, Globe, Upload, X, Check,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useAuthenticatedApi, ShortsSource, ShortClip } from '@/lib/auth-api';
@@ -15,8 +15,50 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
 const LANGUAGE_NAMES: Record<string, string> = {
     hindi: 'Hindi', tamil: 'Tamil', bengali: 'Bengali',
-    telugu: 'Telugu', marathi: 'Marathi',
+    telugu: 'Telugu', marathi: 'Marathi', original: 'Original',
 };
+
+const LANGUAGES = [
+    { code: 'hindi', name: 'Hindi', native: 'हिंदी' },
+    { code: 'tamil', name: 'Tamil', native: 'தமிழ்' },
+    { code: 'bengali', name: 'Bengali', native: 'বাংলা' },
+    { code: 'telugu', name: 'Telugu', native: 'తెలుగు' },
+    { code: 'marathi', name: 'Marathi', native: 'मराठी' },
+];
+
+const PENDING_JOBS_KEY = 'nativity_pending_shorts_jobs';
+const PENDING_UPLOADS_KEY = 'nativity_pending_shorts';
+
+interface PendingJob {
+    job_id: string;
+    filename: string;
+    ts: number;
+}
+
+function getPendingJobs(): PendingJob[] {
+    try {
+        const raw = localStorage.getItem(PENDING_JOBS_KEY);
+        return raw ? JSON.parse(raw) : [];
+    } catch { return []; }
+}
+
+function removePendingJob(job_id: string) {
+    try {
+        const list = getPendingJobs().filter(j => j.job_id !== job_id);
+        localStorage.setItem(PENDING_JOBS_KEY, JSON.stringify(list));
+    } catch { /* ignore */ }
+}
+
+function getPendingUploads() {
+    try {
+        const raw = localStorage.getItem(PENDING_UPLOADS_KEY);
+        return raw ? JSON.parse(raw) : [];
+    } catch { return []; }
+}
+
+function clearPendingUploads() {
+    try { localStorage.removeItem(PENDING_UPLOADS_KEY); } catch { /* ignore */ }
+}
 
 function formatDuration(startS: number, endS: number): string {
     const dur = Math.round(endS - startS);
@@ -25,11 +67,245 @@ function formatDuration(startS: number, endS: number): string {
     return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
+// ── Language picker modal ─────────────────────────────────────────────────────
+
+function LocalizeModal({
+    clipUrl,
+    clipS3Key,
+    onClose,
+}: {
+    clipUrl: string;
+    clipS3Key?: string;
+    onClose: () => void;
+}) {
+    const { getToken } = useAuth();
+    const [lang, setLang] = useState('hindi');
+    const [loading, setLoading] = useState(false);
+    const [done, setDone] = useState(false);
+
+    const submit = async () => {
+        setLoading(true);
+        try {
+            const token = await getToken();
+            // Determine the file_key: prefer s3_key, else derive from clip URL
+            const file_key = clipS3Key || '';
+            if (!file_key) throw new Error('No file key for this clip');
+            const res = await fetch(`${API_BASE}/api/video/localize`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`,
+                },
+                body: JSON.stringify({ file_key, target_language: lang }),
+            });
+            if (!res.ok) {
+                const data = await res.json().catch(() => ({}));
+                throw new Error(data.detail || 'Failed to start localization');
+            }
+            setDone(true);
+            setTimeout(onClose, 1500);
+        } catch (e: any) {
+            alert(e.message || 'Failed to start localization');
+            setLoading(false);
+        }
+    };
+
+    return (
+        <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            style={{ backgroundColor: 'rgba(26,26,26,0.6)' }}
+            onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+        >
+            <motion.div
+                initial={{ opacity: 0, scale: 0.95, y: 12 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                className="w-full max-w-sm bg-white neo-border p-6"
+                style={{ boxShadow: '6px 6px 0px 0px #1A1A1A' }}
+            >
+                {done ? (
+                    <div className="flex flex-col items-center gap-3 py-4">
+                        <Check className="w-8 h-8 text-green-600" />
+                        <p className="font-headline font-bold text-[#1A1A1A]">Localization started!</p>
+                        <p className="font-mono-label text-xs text-[#5c403d] text-center">
+                            Check your Dashboard for progress.
+                        </p>
+                    </div>
+                ) : (
+                    <>
+                        <div className="flex items-center justify-between mb-4">
+                            <h3 className="font-headline font-bold text-[#1A1A1A]">Localize this short</h3>
+                            <button onClick={onClose} className="p-1 hover:bg-[#eee7df] neo-border transition-colors">
+                                <X className="w-4 h-4" />
+                            </button>
+                        </div>
+                        <p className="font-mono-label text-xs text-[#5c403d] mb-4">
+                            Pick a language — this clip goes through the full pipeline and
+                            appears in your Dashboard when done.
+                        </p>
+                        <div className="flex flex-col gap-2 mb-6">
+                            {LANGUAGES.map((l) => (
+                                <button
+                                    key={l.code}
+                                    onClick={() => setLang(l.code)}
+                                    className={`flex items-center justify-between px-3 py-2 font-mono-label text-sm neo-border transition-all ${
+                                        lang === l.code ? 'text-white' : 'bg-white text-[#1A1A1A] hover:bg-[#eee7df]'
+                                    }`}
+                                    style={lang === l.code ? { backgroundColor: '#9c48ea', boxShadow: '2px 2px 0 #1A1A1A' } : {}}
+                                >
+                                    <span>{l.name}</span>
+                                    <span className="opacity-70">{l.native}</span>
+                                </button>
+                            ))}
+                        </div>
+                        <button
+                            onClick={submit}
+                            disabled={loading}
+                            className="w-full flex items-center justify-center gap-2 py-3 font-mono-label font-bold uppercase tracking-wider neo-border text-white disabled:opacity-50"
+                            style={{ backgroundColor: '#9c48ea', boxShadow: '3px 3px 0 #1A1A1A' }}
+                        >
+                            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4" />}
+                            {loading ? 'Starting…' : 'Localize Short'}
+                        </button>
+                    </>
+                )}
+            </motion.div>
+        </div>
+    );
+}
+
+// ── Clip card ─────────────────────────────────────────────────────────────────
+
+function ClipCard({
+    clip,
+    onDelete,
+}: {
+    clip: ShortClip;
+    onDelete: (id: string) => void;
+}) {
+    const [deleting, setDeleting] = useState(false);
+    const [showLocalize, setShowLocalize] = useState(false);
+    const api = useAuthenticatedApi();
+
+    const handleDelete = async () => {
+        setDeleting(true);
+        try {
+            await api.delete(`/api/shorts/${clip.short_id}`);
+            onDelete(clip.short_id);
+        } catch {
+            setDeleting(false);
+        }
+    };
+
+    const handleDownload = () => {
+        if (!clip.clip_url) return;
+        const a = document.createElement('a');
+        a.href = clip.clip_url;
+        a.download = `${clip.title.replace(/\s+/g, '_')}.mp4`;
+        a.click();
+    };
+
+    const duration = formatDuration(clip.start_time_s, clip.end_time_s);
+
+    return (
+        <>
+            {showLocalize && clip.clip_url && (
+                <LocalizeModal
+                    clipUrl={clip.clip_url}
+                    clipS3Key={clip.s3_key}
+                    onClose={() => setShowLocalize(false)}
+                />
+            )}
+            <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                whileHover={{ y: -2 }}
+                className="p-4 bg-white neo-border transition-all"
+                style={{ boxShadow: '3px 3px 0px 0px #1A1A1A' }}
+            >
+                <div className="flex items-start gap-3">
+                    <div
+                        className="w-10 h-10 neo-border flex items-center justify-center shrink-0 mt-0.5"
+                        style={{ backgroundColor: '#eee7df' }}
+                    >
+                        <Scissors className="w-4 h-4 text-[#5c403d]" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                        <h4 className="font-bold text-[#1A1A1A] text-sm truncate">{clip.title}</h4>
+                        <p className="font-mono-label text-xs text-[#5c403d] mt-0.5">
+                            {clip.start_time_s.toFixed(1)}s – {clip.end_time_s.toFixed(1)}s · {duration}
+                        </p>
+                        {clip.description && (
+                            <p className="text-xs text-[#906f6c] mt-1 line-clamp-2">{clip.description}</p>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                        {clip.clip_url && (
+                            <>
+                                {/* View button — opens in new tab */}
+                                <motion.a
+                                    href={clip.clip_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    whileHover={{ y: -2 }}
+                                    whileTap={{ y: 1 }}
+                                    className="w-8 h-8 flex items-center justify-center neo-border bg-white text-[#1A1A1A] hover:bg-[#eee7df] transition-colors"
+                                    style={{ boxShadow: '2px 2px 0px 0px #1A1A1A' }}
+                                    title="View clip"
+                                >
+                                    <Play className="w-4 h-4" />
+                                </motion.a>
+                                {/* Download button — forces download */}
+                                <motion.button
+                                    onClick={handleDownload}
+                                    whileHover={{ y: -2 }}
+                                    whileTap={{ y: 1 }}
+                                    className="w-8 h-8 flex items-center justify-center neo-border bg-white text-[#1A1A1A] hover:bg-[#eee7df] transition-colors"
+                                    style={{ boxShadow: '2px 2px 0px 0px #1A1A1A' }}
+                                    title="Download clip"
+                                >
+                                    <Download className="w-4 h-4" />
+                                </motion.button>
+                            </>
+                        )}
+                        {/* Localize short button */}
+                        <motion.button
+                            onClick={() => setShowLocalize(true)}
+                            whileHover={{ y: -2 }}
+                            whileTap={{ y: 1 }}
+                            className="w-8 h-8 flex items-center justify-center neo-border bg-white text-[#1A1A1A] hover:bg-[#F3EDFF] hover:text-[#8127cf] transition-colors"
+                            style={{ boxShadow: '2px 2px 0px 0px #1A1A1A' }}
+                            title="Localize this short"
+                        >
+                            <Globe className="w-4 h-4" />
+                        </motion.button>
+                        {/* Delete button */}
+                        <motion.button
+                            onClick={handleDelete}
+                            disabled={deleting}
+                            whileHover={{ y: -2 }}
+                            whileTap={{ y: 1 }}
+                            className="w-8 h-8 flex items-center justify-center neo-border bg-white text-[#1A1A1A] hover:bg-[#FF2D78] hover:text-white transition-colors disabled:opacity-50"
+                            style={{ boxShadow: '2px 2px 0px 0px #1A1A1A' }}
+                            title="Delete clip"
+                        >
+                            {deleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+                        </motion.button>
+                    </div>
+                </div>
+            </motion.div>
+        </>
+    );
+}
+
+// ── Source card ───────────────────────────────────────────────────────────────
+
 function SourceCard({
     source,
+    pending,
     onSelect,
 }: {
     source: ShortsSource;
+    pending: boolean;
     onSelect: () => void;
 }) {
     const fileName = (source.input_file || '').split('/').pop() || 'Video';
@@ -47,7 +323,10 @@ function SourceCard({
                     className="w-12 h-12 neo-border flex items-center justify-center shrink-0"
                     style={{ backgroundColor: '#F3EDFF' }}
                 >
-                    <Film className="w-6 h-6 text-[#8127cf]" />
+                    {pending
+                        ? <Loader2 className="w-6 h-6 text-[#8127cf] animate-spin" />
+                        : <Film className="w-6 h-6 text-[#8127cf]" />
+                    }
                 </div>
                 <div className="min-w-0 flex-1">
                     <h3 className="font-bold text-[#1A1A1A] truncate font-headline">{fileName}</h3>
@@ -58,94 +337,22 @@ function SourceCard({
                         >
                             {lang}
                         </span>
-                        <span className="font-mono-label text-xs text-[#5c403d]">
-                            {source.shorts_count} clip{source.shorts_count !== 1 ? 's' : ''}
-                        </span>
+                        {pending ? (
+                            <span className="font-mono-label text-xs text-[#9c48ea] font-bold">Generating…</span>
+                        ) : (
+                            <span className="font-mono-label text-xs text-[#5c403d]">
+                                {source.shorts_count} clip{source.shorts_count !== 1 ? 's' : ''}
+                            </span>
+                        )}
                     </div>
                 </div>
-                <ChevronLeft className="w-4 h-4 text-[#5c403d] rotate-180 shrink-0 mt-1" />
+                {!pending && <ChevronLeft className="w-4 h-4 text-[#5c403d] rotate-180 shrink-0 mt-1" />}
             </div>
         </motion.div>
     );
 }
 
-function ClipCard({
-    clip,
-    onDelete,
-}: {
-    clip: ShortClip;
-    onDelete: (id: string) => void;
-}) {
-    const [deleting, setDeleting] = useState(false);
-    const api = useAuthenticatedApi();
-
-    const handleDelete = async () => {
-        setDeleting(true);
-        try {
-            await api.delete(`/api/shorts/${clip.short_id}`);
-            onDelete(clip.short_id);
-        } catch {
-            setDeleting(false);
-        }
-    };
-
-    const duration = formatDuration(clip.start_time_s, clip.end_time_s);
-
-    return (
-        <motion.div
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            whileHover={{ y: -2 }}
-            className="p-4 bg-white neo-border transition-all"
-            style={{ boxShadow: '3px 3px 0px 0px #1A1A1A' }}
-        >
-            <div className="flex items-start gap-3">
-                <div
-                    className="w-10 h-10 neo-border flex items-center justify-center shrink-0 mt-0.5"
-                    style={{ backgroundColor: '#eee7df' }}
-                >
-                    <Scissors className="w-4 h-4 text-[#5c403d]" />
-                </div>
-                <div className="flex-1 min-w-0">
-                    <h4 className="font-bold text-[#1A1A1A] text-sm truncate">{clip.title}</h4>
-                    <p className="font-mono-label text-xs text-[#5c403d] mt-0.5">
-                        {clip.start_time_s.toFixed(1)}s – {clip.end_time_s.toFixed(1)}s · {duration}
-                    </p>
-                    {clip.description && (
-                        <p className="text-xs text-[#906f6c] mt-1 line-clamp-2">{clip.description}</p>
-                    )}
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                    {clip.clip_url && (
-                        <motion.a
-                            href={clip.clip_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            whileHover={{ y: -2 }}
-                            whileTap={{ y: 1 }}
-                            className="w-8 h-8 flex items-center justify-center neo-border bg-white text-[#1A1A1A] hover:bg-[#eee7df] transition-colors"
-                            style={{ boxShadow: '2px 2px 0px 0px #1A1A1A' }}
-                            title="Download clip"
-                        >
-                            <Download className="w-4 h-4" />
-                        </motion.a>
-                    )}
-                    <motion.button
-                        onClick={handleDelete}
-                        disabled={deleting}
-                        whileHover={{ y: -2 }}
-                        whileTap={{ y: 1 }}
-                        className="w-8 h-8 flex items-center justify-center neo-border bg-white text-[#1A1A1A] hover:bg-[#FF2D78] hover:text-white transition-colors disabled:opacity-50"
-                        style={{ boxShadow: '2px 2px 0px 0px #1A1A1A' }}
-                        title="Delete clip"
-                    >
-                        {deleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
-                    </motion.button>
-                </div>
-            </div>
-        </motion.div>
-    );
-}
+// ── Main page ─────────────────────────────────────────────────────────────────
 
 export default function ShortsPage() {
     const api = useAuthenticatedApi();
@@ -159,18 +366,45 @@ export default function ShortsPage() {
     const [loadingClips, setLoadingClips] = useState(false);
     const [clipsError, setClipsError] = useState('');
 
+    // Pending jobs: source_job_ids that are currently being generated
+    const [pendingJobIds, setPendingJobIds] = useState<Set<string>>(new Set());
+
+    // Check localStorage for pending generations and prune ones that now have sources
+    const syncPending = useCallback((sourcesLoaded: ShortsSource[]) => {
+        const jobs = getPendingJobs();
+        if (jobs.length === 0 && getPendingUploads().length === 0) return;
+
+        const sourceIds = new Set(sourcesLoaded.map(s => s.source_job_id));
+
+        // Prune jobs that now appear in sources
+        const stillPending = jobs.filter(j => !sourceIds.has(j.job_id));
+        localStorage.setItem(PENDING_JOBS_KEY, JSON.stringify(stillPending));
+
+        const pendingIds = new Set(stillPending.map(j => j.job_id));
+
+        // Pending uploads (from /shorts-upload) don't have job_ids yet —
+        // clear them once any new source appears (rough heuristic)
+        if (getPendingUploads().length > 0 && sourcesLoaded.length > 0) {
+            clearPendingUploads();
+        }
+
+        setPendingJobIds(pendingIds);
+    }, []);
+
     const fetchSources = useCallback(async () => {
         setLoadingSources(true);
         setSourcesError('');
         try {
             const res = await api.get('/api/shorts/sources');
-            setSources(res.data?.sources || []);
+            const loaded: ShortsSource[] = res.data?.sources || [];
+            setSources(loaded);
+            syncPending(loaded);
         } catch {
             setSourcesError('Failed to load sources');
         } finally {
             setLoadingSources(false);
         }
-    }, [api]);
+    }, [api, syncPending]);
 
     const fetchClips = useCallback(async (sourceJobId: string) => {
         setLoadingClips(true);
@@ -187,7 +421,16 @@ export default function ShortsPage() {
 
     useEffect(() => { fetchSources(); }, [fetchSources]);
 
+    // Poll every 10s while there are pending generations
+    useEffect(() => {
+        const hasPending = pendingJobIds.size > 0 || getPendingUploads().length > 0;
+        if (!hasPending) return;
+        const id = setInterval(() => fetchSources(), 10000);
+        return () => clearInterval(id);
+    }, [pendingJobIds, fetchSources]);
+
     const handleSelectSource = (source: ShortsSource) => {
+        if (pendingJobIds.has(source.source_job_id)) return; // still generating
         setSelectedSource(source);
         setClips([]);
         fetchClips(source.source_job_id);
@@ -211,6 +454,9 @@ export default function ShortsPage() {
             );
         }
     };
+
+    const hasPendingUploads = getPendingUploads().length > 0;
+    const showGeneratingBanner = pendingJobIds.size > 0 || hasPendingUploads;
 
     const sidebar = (
         <aside
@@ -250,6 +496,13 @@ export default function ShortsPage() {
                     <Scissors className="w-5 h-5" />
                     Shorts
                 </div>
+                <Link
+                    href="/shorts-upload"
+                    className="flex items-center gap-3 px-4 py-3 font-mono-label text-[#1A1A1A] hover:bg-[#eee7df] hover:translate-x-1 transition-all"
+                >
+                    <Upload className="w-5 h-5" />
+                    Shorts Upload
+                </Link>
             </nav>
             <div className="mt-auto pt-4" style={{ borderTop: '3px solid #1A1A1A' }}>
                 <UserButton afterSignOutUrl="/" />
@@ -266,7 +519,7 @@ export default function ShortsPage() {
                 <motion.div
                     initial={{ opacity: 0, y: -16 }}
                     animate={{ opacity: 1, y: 0 }}
-                    className="mb-8 flex items-center gap-4"
+                    className="mb-6 flex items-center gap-4"
                 >
                     {selectedSource && (
                         <motion.button
@@ -290,7 +543,7 @@ export default function ShortsPage() {
                             </h2>
                             {!selectedSource && (
                                 <p className="font-mono-label text-[#5c403d] text-sm">
-                                    Clip highlights from your localized videos
+                                    Clip highlights from your videos
                                 </p>
                             )}
                             {selectedSource && (
@@ -300,18 +553,55 @@ export default function ShortsPage() {
                             )}
                         </div>
                     </div>
-                    {selectedSource && (
-                        <motion.button
-                            onClick={() => fetchClips(selectedSource.source_job_id)}
-                            whileHover={{ rotate: 180 }}
-                            className="ml-auto p-2 neo-border bg-white text-[#1A1A1A] hover:bg-[#eee7df] transition-colors"
-                            style={{ boxShadow: '2px 2px 0px 0px #1A1A1A' }}
-                            title="Refresh clips"
-                        >
-                            <RefreshCw className={`w-4 h-4 ${loadingClips ? 'animate-spin' : ''}`} />
-                        </motion.button>
-                    )}
+                    <div className="ml-auto flex items-center gap-2">
+                        {selectedSource && (
+                            <motion.button
+                                onClick={() => fetchClips(selectedSource.source_job_id)}
+                                whileHover={{ rotate: 180 }}
+                                className="p-2 neo-border bg-white text-[#1A1A1A] hover:bg-[#eee7df] transition-colors"
+                                style={{ boxShadow: '2px 2px 0px 0px #1A1A1A' }}
+                                title="Refresh clips"
+                            >
+                                <RefreshCw className={`w-4 h-4 ${loadingClips ? 'animate-spin' : ''}`} />
+                            </motion.button>
+                        )}
+                        {!selectedSource && (
+                            <Link href="/shorts-upload">
+                                <motion.div
+                                    whileHover={{ y: -2, x: -2 }}
+                                    whileTap={{ y: 1, x: 1 }}
+                                    className="flex items-center gap-2 px-4 py-2 font-mono-label text-sm font-bold neo-border text-white cursor-pointer"
+                                    style={{ backgroundColor: '#9c48ea', boxShadow: '3px 3px 0 #1A1A1A' }}
+                                >
+                                    <Upload className="w-4 h-4" />
+                                    Upload for Shorts
+                                </motion.div>
+                            </Link>
+                        )}
+                    </div>
                 </motion.div>
+
+                {/* Generating banner */}
+                <AnimatePresence>
+                    {showGeneratingBanner && !selectedSource && (
+                        <motion.div
+                            initial={{ opacity: 0, height: 0 }}
+                            animate={{ opacity: 1, height: 'auto' }}
+                            exit={{ opacity: 0, height: 0 }}
+                            className="mb-4 overflow-hidden"
+                        >
+                            <div
+                                className="flex items-center gap-3 p-3 neo-border font-mono-label text-sm"
+                                style={{ backgroundColor: '#F3EDFF', borderColor: '#8127cf' }}
+                            >
+                                <Loader2 className="w-4 h-4 animate-spin text-[#8127cf] shrink-0" />
+                                <span className="text-[#5c403d]">
+                                    Shorts are being generated in the background — this page refreshes automatically.
+                                </span>
+                            </div>
+                        </motion.div>
+                    )}
+                </AnimatePresence>
 
                 {/* Source list view */}
                 {!selectedSource && (
@@ -329,7 +619,7 @@ export default function ShortsPage() {
                                 <span className="font-mono-label text-sm">{sourcesError}</span>
                             </div>
                         )}
-                        {!loadingSources && !sourcesError && sources.length === 0 && (
+                        {!loadingSources && !sourcesError && sources.length === 0 && pendingJobIds.size === 0 && !hasPendingUploads && (
                             <div className="text-center py-20">
                                 <div
                                     className="w-16 h-16 mx-auto mb-4 neo-border neo-shadow flex items-center justify-center"
@@ -341,20 +631,33 @@ export default function ShortsPage() {
                                     No shorts yet
                                 </h3>
                                 <p className="text-[#5c403d] font-mono-label text-sm mb-6">
-                                    Open a completed video on the Dashboard and click the
-                                    <br />scissors icon to generate shorts.
+                                    Upload a raw video to generate shorts, or go to the Dashboard
+                                    <br />and click the scissors icon on any completed video.
                                 </p>
-                                <Link href="/dashboard">
-                                    <motion.div
-                                        whileHover={{ y: -2, x: -2 }}
-                                        whileTap={{ y: 2, x: 2 }}
-                                        className="inline-flex items-center gap-2 px-5 py-2.5 text-white font-bold font-mono-label neo-border uppercase tracking-wider cursor-pointer"
-                                        style={{ backgroundColor: '#ba061b', boxShadow: '4px 4px 0px 0px #1A1A1A' }}
-                                    >
-                                        <LayoutDashboard className="w-4 h-4" />
-                                        Go to Dashboard
-                                    </motion.div>
-                                </Link>
+                                <div className="flex items-center justify-center gap-3 flex-wrap">
+                                    <Link href="/shorts-upload">
+                                        <motion.div
+                                            whileHover={{ y: -2, x: -2 }}
+                                            whileTap={{ y: 2, x: 2 }}
+                                            className="inline-flex items-center gap-2 px-5 py-2.5 text-white font-bold font-mono-label neo-border uppercase tracking-wider cursor-pointer"
+                                            style={{ backgroundColor: '#9c48ea', boxShadow: '4px 4px 0px 0px #1A1A1A' }}
+                                        >
+                                            <Upload className="w-4 h-4" />
+                                            Upload for Shorts
+                                        </motion.div>
+                                    </Link>
+                                    <Link href="/dashboard">
+                                        <motion.div
+                                            whileHover={{ y: -2, x: -2 }}
+                                            whileTap={{ y: 2, x: 2 }}
+                                            className="inline-flex items-center gap-2 px-5 py-2.5 text-white font-bold font-mono-label neo-border uppercase tracking-wider cursor-pointer"
+                                            style={{ backgroundColor: '#ba061b', boxShadow: '4px 4px 0px 0px #1A1A1A' }}
+                                        >
+                                            <LayoutDashboard className="w-4 h-4" />
+                                            Go to Dashboard
+                                        </motion.div>
+                                    </Link>
+                                </div>
                             </div>
                         )}
                         {!loadingSources && sources.length > 0 && (
@@ -363,6 +666,7 @@ export default function ShortsPage() {
                                     <SourceCard
                                         key={source.source_job_id}
                                         source={source}
+                                        pending={pendingJobIds.has(source.source_job_id)}
                                         onSelect={() => handleSelectSource(source)}
                                     />
                                 ))}

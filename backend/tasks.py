@@ -1004,6 +1004,44 @@ def _run_shorts_generation_inner(source_job_id: str, user_id: str, target_count:
                 pass
 
 
+def _run_shorts_from_file(file_key: str, user_id: str, target_count: int = 5):
+    """Generate shorts directly from a raw uploaded video — no localization job needed."""
+    print(f"[Shorts] Starting from-file generation: file_key={file_key}")
+    _cleanup_stale_temp_dirs()
+    with _pipeline_semaphore:
+        print(f"[Shorts] Pipeline slot acquired (from-file)")
+        _run_shorts_from_file_inner(file_key, user_id, target_count)
+
+
+def _run_shorts_from_file_inner(file_key: str, user_id: str, target_count: int):
+    """Create a synthetic job entry for the raw upload, then run normal shorts generation."""
+    filename = file_key.split("/")[-1]
+    public_url = _r2_public_url(file_key)
+    if not public_url:
+        raise Exception("R2_PUBLIC_URL not configured — cannot generate shorts from raw upload")
+
+    job = job_service.create_job(
+        user_id=user_id,
+        input_file=filename,
+        target_language="original",
+        job_type="raw_upload",
+    )
+    job_id = job.job_id
+    print(f"[Shorts] Synthetic job created: {job_id}")
+
+    job_service.complete_job(
+        job_id=job_id,
+        user_id=user_id,
+        output_url=public_url,
+        output_s3_key=file_key,
+        results={},
+        file_size_mb=0,
+        job_type="raw_upload",
+    )
+
+    _run_shorts_generation_inner(job_id, user_id, target_count)
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Shared helpers
 # ──────────────────────────────────────────────────────────────────────────────

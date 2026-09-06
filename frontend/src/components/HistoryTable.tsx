@@ -449,6 +449,13 @@ function VideoRow({
         try {
             const res = await api.post('/api/shorts/generate', { source_job_id: video.job_id, target_count: 5 });
             if (res.status >= 200 && res.status < 300) {
+                // Save pending state so /shorts can show a "generating" banner
+                try {
+                    const raw = localStorage.getItem('nativity_pending_shorts_jobs');
+                    const list: { job_id: string; filename: string; ts: number }[] = raw ? JSON.parse(raw) : [];
+                    list.push({ job_id: video.job_id, filename: fileName, ts: Date.now() });
+                    localStorage.setItem('nativity_pending_shorts_jobs', JSON.stringify(list));
+                } catch { /* ignore */ }
                 window.location.href = '/shorts';
             } else {
                 setGeneratingShorts(false);

@@ -16,7 +16,7 @@ from fastapi import Depends
 from dependencies import get_current_user
 from services.db_service import db_service
 from services.s3_service import s3_service
-from tasks import _run_shorts_generation
+from tasks import _run_shorts_generation, _run_shorts_from_file
 
 router = APIRouter(prefix="/api/shorts", tags=["shorts"])
 
@@ -25,6 +25,11 @@ router = APIRouter(prefix="/api/shorts", tags=["shorts"])
 
 class GenerateShortsRequest(BaseModel):
     source_job_id: str
+    target_count: int = 5
+
+
+class GenerateShortsFromUploadRequest(BaseModel):
+    file_key: str
     target_count: int = 5
 
 
@@ -66,6 +71,32 @@ async def generate_shorts(
         "success": True,
         "message": f"Generating up to {req.target_count} shorts in the background",
         "source_job_id": req.source_job_id,
+    }
+
+
+@router.post("/generate-from-upload")
+async def generate_shorts_from_upload(
+    req: GenerateShortsFromUploadRequest,
+    user: dict = Depends(get_current_user),
+):
+    """
+    Kick off shorts generation for a raw uploaded video (no localization required).
+    Creates a synthetic job entry and returns immediately; extraction runs in background.
+    """
+    user_id: str = user["sub"]
+    if not req.file_key:
+        raise HTTPException(status_code=400, detail="file_key is required")
+
+    def run():
+        _run_shorts_from_file(req.file_key, user_id, req.target_count)
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+
+    return {
+        "success": True,
+        "message": f"Generating up to {req.target_count} shorts in the background",
+        "file_key": req.file_key,
     }
 
 
