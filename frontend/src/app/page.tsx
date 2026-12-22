@@ -1,446 +1,260 @@
-'use client';
-
-import { useState, useEffect, useCallback } from 'react';
-import { motion, AnimatePresence, type Variants } from 'framer-motion';
-import { Sparkles, ArrowRight, RefreshCw, LayoutDashboard, Globe, Mic, Zap, Search } from 'lucide-react';
-import { SignInButton, SignedIn, SignedOut, UserButton, useAuth } from '@clerk/nextjs';
 import Link from 'next/link';
+import { SignedIn, SignedOut, SignInButton, SignUpButton } from '@clerk/nextjs';
+import {
+    ArrowRight, AudioLines, Captions, Check, Clapperboard, Download, MessageCircle, Scissors, Type,
+} from 'lucide-react';
+import { Logo, buttonClass } from '@/components/ui';
 
-import UploadZone from '@/components/UploadZone';
-import ProcessingStatus from '@/components/ProcessingStatus';
-import ResultCard from '@/components/ResultCard';
-import LanguageSelector from '@/components/LanguageSelector';
+/* ── Product frame: the finished-project screen, built in HTML ────────── */
 
-import { errorMessage, getLanguages, pollJob, startLocalization, uploadVideo } from '@/lib/api';
-import { AppState, Language, LocalizationJob, JobStatus } from '@/types';
+const SCRIPT = [
+    { t: '0:01', en: 'Hi everyone, welcome back to my kitchen.', hi: 'नमस्ते दोस्तों, मेरे किचन में आपका स्वागत है।' },
+    { t: '0:06', en: 'Today’s recipe is a piece of cake, trust me.', hi: 'आज की रेसिपी बाएं हाथ का खेल है, मुझपर भरोसा कीजिए।', idiom: 'बाएं हाथ का खेल' },
+    { t: '0:11', en: 'Let’s get started right away.', hi: 'चलिए तुरंत शुरू करते हैं।' },
+];
 
-// ─── Hero Section ─────────────────────────────────────────────────────
-function HeroSection() {
-  const containerVariants: Variants = {
-    hidden: {},
-    show: {
-      transition: { staggerChildren: 0.12 },
-    },
-  };
+const LANES = [
+    { label: 'Original', blocks: [[6, 26], [36, 56], [68, 84]], tone: 'bg-ink-4/70' },
+    { label: 'Hindi', blocks: [[6, 27], [36, 57], [68, 82]], tone: 'bg-accent' },
+];
 
-  const itemVariants: Variants = {
-    hidden: { opacity: 0, y: 30 },
-    show: {
-      opacity: 1,
-      y: 0,
-      transition: { duration: 0.6, ease: [0.25, 0.46, 0.45, 0.94] as const },
-    },
-  };
-
-  const features = [
-    { icon: Search, label: 'Video Analysis', color: '#BFFF00' },
-    { icon: Globe, label: 'Cultural Adaptation', color: '#FBBF24' },
-    { icon: Mic, label: 'Natural TTS', color: '#FF2D78' },
-  ];
-
-  return (
-    <div className="flex flex-col items-center justify-center min-h-[75vh] text-center px-4">
-      <div className="max-w-4xl mx-auto">
-        {/* Badge */}
-        <motion.div
-          initial={{ opacity: 0, scale: 0.85 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ delay: 0.05, duration: 0.5 }}
-          className="inline-flex items-center gap-2 px-4 py-2 mb-8 neo-border neo-shadow bg-[#F3EDFF]"
-          style={{ borderRadius: '9999px' }}
-        >
-          <span className="text-xl">⚡</span>
-          <span className="font-mono-label text-[#8127cf] font-bold">
-            Powered by Gemini AI
-          </span>
-        </motion.div>
-
-        <motion.div
-          variants={containerVariants}
-          initial="hidden"
-          animate="show"
-          className="space-y-6"
-        >
-          {/* Headline */}
-          <motion.h1
-            variants={itemVariants}
-            className="text-4xl sm:text-5xl lg:text-[64px] font-bold leading-tight font-headline"
-            style={{ letterSpacing: '-0.02em' }}
-          >
-            <span className="text-[#1A1A1A]">Hyper-localize your videos for </span>
-            <span
-              className="text-[#ba061b] inline-block bg-white px-3 neo-border neo-shadow"
-              style={{ transform: 'rotate(-2deg)' }}
-            >
-              Bharat
-            </span>
-          </motion.h1>
-
-          {/* Subhead */}
-          <motion.p
-            variants={itemVariants}
-            className="text-lg text-[#5c403d] mb-10 max-w-2xl mx-auto"
-          >
-            Break language barriers with raw, authentic video translation. Neo-brutal accuracy meets cultural nuance for the next billion users.
-          </motion.p>
-
-          {/* CTA */}
-          <motion.div variants={itemVariants} className="pt-4">
-            <SignInButton mode="modal">
-              <motion.button
-                whileHover={{ rotate: 0, y: -2, x: -2 }}
-                whileTap={{ y: 4, x: 4 }}
-                className="inline-flex items-center gap-2 px-8 py-4 bg-[#ba061b] text-white font-bold text-xl neo-border font-headline"
-                style={{
-                  transform: 'rotate(-1deg)',
-                  boxShadow: '4px 4px 0px 0px #1A1A1A',
-                  transition: 'all 0.2s ease',
-                }}
-              >
-                Get Started
-                <ArrowRight className="w-5 h-5" />
-              </motion.button>
-            </SignInButton>
-          </motion.div>
-        </motion.div>
-
-        {/* Feature Cards */}
-        <div className="flex flex-wrap justify-center gap-6 mt-20">
-          {features.map((feature, index) => {
-            const rotations = [1, -2, 2];
-            return (
-              <motion.div
-                key={feature.label}
-                initial={{ opacity: 0, y: 30 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.5 + index * 0.12, duration: 0.5 }}
-                whileHover={{ rotate: 0, y: -8 }}
-                className="bg-white neo-border neo-shadow p-8 flex flex-col items-start gap-4 w-64 cursor-default"
-                style={{ transform: `rotate(${rotations[index]}deg)`, transition: 'transform 0.3s, box-shadow 0.3s' }}
-              >
-                <div
-                  className="w-12 h-12 neo-border neo-shadow flex items-center justify-center"
-                  style={{ backgroundColor: feature.color }}
-                >
-                  <feature.icon className="w-5 h-5 text-[#1A1A1A]" />
+function ProductFrame() {
+    return (
+        <div className="overflow-hidden rounded-[14px] border border-line bg-panel shadow-[var(--shadow-frame)]" aria-label="A finished Hindi dub in Nativity" role="img">
+            <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">
+                <div className="flex min-w-0 items-center gap-2.5">
+                    <span className="grid size-7 shrink-0 place-items-center rounded-md bg-sunken"><Clapperboard className="size-3.5 text-ink-2" /></span>
+                    <span className="truncate text-[13px] font-medium">kitchen-vlog-ep12.mp4</span>
+                    <span className="hidden rounded-full bg-ok-soft px-2 py-0.5 text-[11px] font-medium text-ok sm:inline">Ready</span>
                 </div>
-                <span className="text-xl font-bold font-headline text-[#1A1A1A]">{feature.label}</span>
-                <p className="text-sm text-[#5c403d]">
-                  {index === 0 && 'Deep context extraction beyond literal translation. We analyze slang, tone, and pacing.'}
-                  {index === 1 && 'Rewrite scripts to resonate with local idioms and cultural references.'}
-                  {index === 2 && 'Hyper-realistic voice synthesis that matches the original speaker\'s emotion.'}
-                </p>
-              </motion.div>
-            );
-          })}
+                <span className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[12px] font-medium text-on-primary">
+                    <Download className="size-3" /> Hindi video
+                </span>
+            </div>
+
+            <div className="hidden grid-cols-[40px_1fr_1fr] gap-x-6 border-b border-line px-5 py-2.5 text-[11px] font-medium text-ink-3 sm:grid">
+                <span /><span>English</span><span className="text-accent-strong">Hindi</span>
+            </div>
+            <ol className="divide-y divide-line px-5">
+                {SCRIPT.map((line) => (
+                    <li key={line.t} className="grid grid-cols-[40px_1fr] gap-x-3 py-4 sm:grid-cols-[40px_1fr_1fr] sm:gap-x-6">
+                        <span className="pt-1 font-mono text-[12px] text-ink-4 tabular">{line.t}</span>
+                        <p className="text-[14px] leading-relaxed text-ink-3">{line.en}</p>
+                        <p className="col-start-2 text-[16px] leading-relaxed text-ink sm:col-start-3">
+                            {line.idiom ? (
+                                <>
+                                    {line.hi.split(line.idiom)[0]}
+                                    <mark className="rounded bg-accent-soft px-1 text-accent-strong">{line.idiom}</mark>
+                                    {line.hi.split(line.idiom)[1]}
+                                </>
+                            ) : line.hi}
+                        </p>
+                    </li>
+                ))}
+            </ol>
+
+            <div className="border-t border-line bg-sunken/60 px-5 py-5">
+                <div className="relative space-y-2">
+                    {LANES.map((lane) => (
+                        <div key={lane.label} className="flex items-center gap-3">
+                            <span className="w-14 shrink-0 text-[12px] text-ink-3">{lane.label}</span>
+                            <div className="relative h-7 flex-1 rounded-md bg-field ring-1 ring-line">
+                                {lane.blocks.map(([from, to]) => (
+                                    <span key={from} className={`absolute inset-y-1 rounded-[3px] ${lane.tone}`} style={{ left: `${from}%`, width: `${to - from}%` }} />
+                                ))}
+                            </div>
+                        </div>
+                    ))}
+                    <span className="pointer-events-none absolute -top-1.5 -bottom-1.5 w-[2px] rounded-full bg-ink" style={{ left: 'calc(4.25rem + 0.41 * (100% - 4.25rem))' }} aria-hidden />
+                </div>
+            </div>
         </div>
-      </div>
-    </div>
-  );
+    );
 }
 
-// ─── Main Page ────────────────────────────────────────────────────────
-export default function Home() {
-  const { getToken } = useAuth();
-  const [appState, setAppState] = useState<AppState>('IDLE');
-  const [error, setError] = useState<string | null>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-  const [uploadProgress, setUploadProgress] = useState(0);
+/* ── Sections ─────────────────────────────────────────────────────────── */
 
-  const [languages, setLanguages] = useState<Language[]>([
-    { code: 'hindi', name: 'Hindi', native: 'हिंदी' },
-    { code: 'tamil', name: 'Tamil', native: 'தமிழ்' },
-    { code: 'bengali', name: 'Bengali', native: 'বাংলা' },
-    { code: 'telugu', name: 'Telugu', native: 'తెలుగు' },
-    { code: 'marathi', name: 'Marathi', native: 'मराठी' },
-  ]);
-  const [selectedLanguage, setSelectedLanguage] = useState('hindi');
-  const [currentJob, setCurrentJob] = useState<LocalizationJob | null>(null);
-
-  useEffect(() => {
-    getLanguages().then(setLanguages).catch(() => { });
-  }, []);
-
-  useEffect(() => {
-    if (appState !== 'PROCESSING' || !currentJob?.job_id) return;
-    return pollJob(
-      currentJob.job_id,
-      getToken,
-      (job) => {
-        setCurrentJob(job);
-        if (job.status === 'complete') setAppState('COMPLETED');
-        if (job.status === 'failed') {
-          setError(job.error || job.message || 'Processing failed');
-          setAppState('ERROR');
-        }
-      },
-      (message) => {
-        setError(message);
-        setAppState('ERROR');
-      },
-    );
-  }, [appState, currentJob?.job_id, getToken]);
-
-  const handleFileSelect = useCallback((file: File) => {
-    setSelectedFile(file);
-    setError(null);
-  }, []);
-
-  const handleStartProcessing = async () => {
-    if (!selectedFile) return;
-    try {
-      setAppState('UPLOADING');
-      setUploadProgress(0);
-
-      const token = await getToken();
-      if (!token) throw new Error('Please sign in to upload videos');
-
-      const fileKey = await uploadVideo(selectedFile, token, setUploadProgress);
-      const response = await startLocalization(fileKey, selectedLanguage, token);
-      setCurrentJob({
-        job_id: response.job_id,
-        status: 'pending' as JobStatus,
-        progress: 0,
-        message: response.message,
-        input_file: fileKey,
-        target_language: selectedLanguage,
-      });
-      setAppState('PROCESSING');
-    } catch (err) {
-      setError(errorMessage(err));
-      setAppState('ERROR');
-    }
-  };
-
-  const handleReset = () => {
-    setAppState('IDLE');
-    setSelectedFile(null);
-    setUploadProgress(0);
-    setCurrentJob(null);
-    setError(null);
-  };
-
-
-  return (
-    <main className="min-h-screen flex flex-col">
-      {/* ── Neo Brutal Navbar ─────────────────────────────── */}
-      <div className="sticky top-0 z-50">
-        <nav
-          className="flex items-center justify-between px-4 md:px-10 h-20 bg-white"
-          style={{
-            borderBottom: '3px solid #1A1A1A',
-          }}
-        >
-          {/* Logo */}
-          <Link href="/" className="flex items-center gap-3 group">
-            <motion.div
-              whileHover={{ rotate: 12, scale: 1.1 }}
-              transition={{ duration: 0.3 }}
-              className="w-10 h-10 flex items-center justify-center neo-border"
-              style={{
-                backgroundColor: '#ba061b',
-                boxShadow: '4px 4px 0px 0px #1A1A1A',
-              }}
-            >
-              <Zap className="w-5 h-5 text-white" />
-            </motion.div>
-            <span className="text-xl font-bold font-headline text-[#1A1A1A] tracking-tight">
-              Nativity.ai
-            </span>
-          </Link>
-
-          {/* Nav Actions */}
-          <div className="flex items-center gap-3">
-            <SignedIn>
-              {appState !== 'IDLE' && (
-                <motion.button
-                  whileHover={{ y: -2, x: -2 }}
-                  whileTap={{ y: 2, x: 2 }}
-                  onClick={handleReset}
-                  className="flex items-center gap-2 px-4 py-2 font-mono-label text-[#1A1A1A] neo-border bg-white transition-all"
-                  style={{ boxShadow: '3px 3px 0px 0px #1A1A1A' }}
-                >
-                  <RefreshCw className="w-4 h-4" />
-                  Start Over
-                </motion.button>
-              )}
-              <Link href="/dashboard">
-                <motion.div
-                  whileHover={{ y: -2, x: -2 }}
-                  whileTap={{ y: 2, x: 2 }}
-                  className="flex items-center gap-2 px-4 py-2 font-mono-label text-[#1A1A1A] neo-border bg-white transition-all"
-                  style={{ boxShadow: '3px 3px 0px 0px #1A1A1A' }}
-                >
-                  <LayoutDashboard className="w-4 h-4" />
-                  Dashboard
-                </motion.div>
-              </Link>
-              <UserButton afterSignOutUrl="/" />
-            </SignedIn>
-
+function StartButton({ size = 'lg', label = 'Start dubbing' }: { size?: 'md' | 'lg'; label?: string }) {
+    return (
+        <>
             <SignedOut>
-              <SignInButton mode="modal">
-                <motion.button
-                  whileHover={{ y: -2, x: -2 }}
-                  whileTap={{ y: 2, x: 2 }}
-                  className="px-6 py-2 font-mono-label font-bold text-white neo-border transition-all"
-                  style={{
-                    backgroundColor: '#8127cf',
-                    boxShadow: '4px 4px 0px 0px #1A1A1A',
-                  }}
-                >
-                  Sign In
-                </motion.button>
-              </SignInButton>
+                <SignUpButton mode="modal" forceRedirectUrl="/new" signInForceRedirectUrl="/new">
+                    <button type="button" className={buttonClass('primary', size)}>{label}<ArrowRight className="size-4" aria-hidden /></button>
+                </SignUpButton>
             </SignedOut>
-          </div>
-        </nav>
-      </div>
+            <SignedIn>
+                <Link href="/new" className={buttonClass('primary', size)}>{label}<ArrowRight className="size-4" aria-hidden /></Link>
+            </SignedIn>
+        </>
+    );
+}
 
-      {/* ── Main Content ──────────────────────────────────── */}
-      <div className="flex-1 max-w-6xl mx-auto w-full px-6 py-8">
-        <SignedOut>
-          <HeroSection />
-        </SignedOut>
+const OUTPUTS = [
+    { icon: Clapperboard, title: 'Dubbed video', body: 'Your video with the new voice, over your original music and effects.' },
+    { icon: AudioLines, title: 'YouTube audio track', body: 'An .aac file to add as a second audio language in YouTube Studio.' },
+    { icon: Captions, title: 'Subtitles', body: 'SRT and VTT files, timed to every line.' },
+    { icon: MessageCircle, title: 'WhatsApp copy', body: 'A version under 15 MB, ready to forward.' },
+    { icon: Type, title: 'YouTube title and tags', body: 'Written in the new language from the dubbed script.' },
+    { icon: Scissors, title: 'Shorts', body: 'The best 45 to 90 second moments, cut and ready to dub.' },
+];
 
-        <SignedIn>
-          <AnimatePresence mode="wait">
-            {appState === 'IDLE' && (
-              <motion.div
-                key="idle"
-                initial={{ opacity: 0, y: 20 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -20 }}
-                className="space-y-8"
-              >
-                <div className="text-center max-w-2xl mx-auto">
-                  <h2 className="text-3xl sm:text-4xl font-bold text-[#1A1A1A] mb-4 font-headline">
-                    Localize your videos for{' '}
-                    <span className="text-[#ba061b]">Bharat</span>
-                  </h2>
-                  <p className="text-lg text-[#5c403d]">
-                    Transform English content into culturally-adapted regional languages
-                  </p>
+const LANGS = [
+    { native: 'हिन्दी', name: 'Hindi' },
+    { native: 'தமிழ்', name: 'Tamil' },
+    { native: 'বাংলা', name: 'Bengali' },
+    { native: 'తెలుగు', name: 'Telugu' },
+    { native: 'मराठी', name: 'Marathi' },
+];
+
+export default function Home() {
+    return (
+        <div className="bg-canvas">
+            <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-panel focus:px-3 focus:py-2">Skip to content</a>
+
+            <header className="sticky top-0 z-30 border-b border-line/70 bg-canvas/85 backdrop-blur">
+                <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between px-5 sm:px-8">
+                    <Link href="/" aria-label="Nativity.ai home"><Logo /></Link>
+                    <nav className="hidden items-center gap-7 text-sm text-ink-2 md:flex" aria-label="Sections">
+                        <a href="#how" className="transition-colors hover:text-ink">How it works</a>
+                        <a href="#outputs" className="transition-colors hover:text-ink">What you get</a>
+                        <a href="#languages" className="transition-colors hover:text-ink">Languages</a>
+                    </nav>
+                    <div className="flex items-center gap-2">
+                        <SignedOut>
+                            <SignInButton mode="modal" forceRedirectUrl="/projects">
+                                <button type="button" className={buttonClass('ghost', 'md')}>Sign in</button>
+                            </SignInButton>
+                        </SignedOut>
+                        <SignedIn>
+                            <Link href="/projects" className={buttonClass('ghost', 'md')}>Your projects</Link>
+                        </SignedIn>
+                        <span className="hidden sm:inline-flex"><StartButton size="md" /></span>
+                    </div>
                 </div>
+            </header>
 
-                <div className="max-w-lg mx-auto">
-                  <label className="block font-mono-label text-[#5c403d] mb-3 text-center uppercase tracking-wider">
-                    Target Language
-                  </label>
-                  <LanguageSelector
-                    languages={languages}
-                    selected={selectedLanguage}
-                    onChange={setSelectedLanguage}
-                  />
+            <main id="main">
+                {/* Hero */}
+                <section className="mx-auto grid max-w-[1240px] items-center gap-12 px-5 pb-20 pt-14 sm:px-8 lg:min-h-[calc(100dvh-64px)] lg:grid-cols-[minmax(0,9fr)_minmax(0,11fr)] lg:gap-16 lg:py-16">
+                    <div>
+                        <h1 className="text-[40px] font-semibold leading-[1.05] tracking-[-0.035em] sm:text-[52px] lg:text-[58px]">
+                            AI dubbing for Indian creators
+                        </h1>
+                        <p className="mt-5 max-w-[34rem] text-[17px] leading-relaxed text-ink-2">
+                            Upload a video in English and get it back in Hindi, Tamil, Bengali, Telugu or Marathi. Idioms are adapted, and every line is timed to the speaker over your original music.
+                        </p>
+                        <div className="mt-8 flex flex-wrap gap-3">
+                            <StartButton />
+                            <a href="#how" className={buttonClass('secondary', 'lg')}>See how it works</a>
+                        </div>
+                        <ul className="mt-8 flex flex-wrap gap-x-5 gap-y-2 text-[13px] text-ink-3">
+                            {['5 Indian languages', 'YouTube audio tracks', 'Shorts from every video'].map((f) => (
+                                <li key={f} className="inline-flex items-center gap-1.5"><Check className="size-3.5 text-accent-strong" aria-hidden />{f}</li>
+                            ))}
+                        </ul>
+                    </div>
+                    <ProductFrame />
+                </section>
+
+                {/* How it works */}
+                <section id="how" className="scroll-mt-16 border-t border-line bg-panel">
+                    <div className="mx-auto max-w-[1200px] px-5 py-24 sm:px-8">
+                        <h2 className="max-w-xl text-[32px] font-semibold leading-tight tracking-[-0.03em] sm:text-[40px]">One upload, a dub in minutes</h2>
+                        <p className="mt-4 max-w-xl text-[17px] leading-relaxed text-ink-3">No editing software and no voice artists. Most videos are ready in 1 to 5 minutes.</p>
+                        <ol className="mt-14 grid gap-10 md:grid-cols-3 md:gap-8">
+                            {[
+                                { n: '1', title: 'Upload your video', body: 'MP4, MOV or WebM up to 500 MB, straight from your editor’s export.' },
+                                { n: '2', title: 'Choose a language', body: 'Gemini transcribes the speech and rewrites each line for that audience.' },
+                                { n: '3', title: 'Download and publish', body: 'Compare with the original, then take the video, audio track and subtitles.' },
+                            ].map((step) => (
+                                <li key={step.n} className="border-t border-ink pt-5">
+                                    <span className="font-mono text-sm text-accent-strong tabular">{step.n}</span>
+                                    <h3 className="mt-3 text-lg font-semibold tracking-[-0.015em]">{step.title}</h3>
+                                    <p className="mt-2 text-[15px] leading-relaxed text-ink-3">{step.body}</p>
+                                </li>
+                            ))}
+                        </ol>
+                    </div>
+                </section>
+
+                {/* Meaning and timing */}
+                <section className="border-t border-line">
+                    <div className="mx-auto grid max-w-[1200px] gap-14 px-5 py-24 sm:px-8 lg:grid-cols-2 lg:items-center">
+                        <div>
+                            <h2 className="text-[32px] font-semibold leading-tight tracking-[-0.03em] sm:text-[40px]">Translated for meaning, timed to the speaker</h2>
+                            <p className="mt-4 max-w-lg text-[17px] leading-relaxed text-ink-3">
+                                Idioms become the ones your audience uses. Each line is fitted into the time the original speaker took, sped up 2x at most, and the original music stays under it.
+                            </p>
+                        </div>
+                        <div className="space-y-3">
+                            <div className="rounded-[var(--radius-panel)] border border-line bg-panel p-6">
+                                <div className="text-xs font-medium text-ink-3">English</div>
+                                <p className="mt-2 text-xl tracking-[-0.01em]">Today’s recipe is a <span className="text-ink-3 line-through decoration-ink-4">piece of cake</span>.</p>
+                            </div>
+                            <div className="rounded-[var(--radius-panel)] border border-accent-line bg-accent-soft p-6">
+                                <div className="text-xs font-medium text-accent-strong">Hindi</div>
+                                <p className="mt-2 text-2xl leading-snug">आज की रेसिपी <span className="font-semibold text-accent-strong">बाएं हाथ का खेल</span> है।</p>
+                                <p className="mt-3 text-[13px] text-ink-2">Not “केक का टुकड़ा”. The idiom Hindi speakers use for “very easy”.</p>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                {/* Outputs */}
+                <section id="outputs" className="scroll-mt-16 border-t border-line bg-panel">
+                    <div className="mx-auto max-w-[1200px] px-5 py-24 sm:px-8">
+                        <h2 className="max-w-xl text-[32px] font-semibold leading-tight tracking-[-0.03em] sm:text-[40px]">Every file you need to publish</h2>
+                        <p className="mt-4 max-w-xl text-[17px] leading-relaxed text-ink-3">Each dub comes with the formats Indian creators post every day.</p>
+                        <ul className="mt-14 grid gap-x-10 gap-y-9 sm:grid-cols-2 lg:grid-cols-3">
+                            {OUTPUTS.map(({ icon: Icon, title, body }) => (
+                                <li key={title} className="flex gap-4">
+                                    <Icon className="mt-0.5 size-5 shrink-0 text-ink" strokeWidth={1.75} aria-hidden />
+                                    <div>
+                                        <h3 className="text-[15px] font-semibold">{title}</h3>
+                                        <p className="mt-1 text-[15px] leading-relaxed text-ink-3">{body}</p>
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                    </div>
+                </section>
+
+                {/* Languages */}
+                <section id="languages" className="scroll-mt-16 border-t border-line">
+                    <div className="mx-auto max-w-[1200px] px-5 py-24 sm:px-8">
+                        <h2 className="text-[32px] font-semibold leading-tight tracking-[-0.03em] sm:text-[40px]">Five Indian languages today</h2>
+                        <ul className="mt-12 grid grid-cols-2 gap-px overflow-hidden rounded-[var(--radius-panel)] border border-line bg-line sm:grid-cols-3 lg:grid-cols-5">
+                            {LANGS.map((l) => (
+                                <li key={l.name} className="bg-panel px-6 py-8">
+                                    <div className="text-[34px] leading-none">{l.native}</div>
+                                    <div className="mt-4 text-sm text-ink-3">{l.name}</div>
+                                </li>
+                            ))}
+                        </ul>
+                        <p className="mt-5 text-[15px] text-ink-3">Gujarati, Kannada, Malayalam and Urdu are coming next.</p>
+                    </div>
+                </section>
+
+                {/* Close */}
+                <section className="border-t border-line bg-deep">
+                    <div className="mx-auto flex max-w-[1200px] flex-col items-start gap-8 px-5 py-24 sm:px-8 lg:flex-row lg:items-end lg:justify-between">
+                        <div>
+                            <h2 className="text-[32px] font-semibold leading-tight tracking-[-0.03em] sm:text-[44px]">Dub your next video into Hindi</h2>
+                            <p className="mt-3 text-[17px] text-ink-3">Or Tamil, Bengali, Telugu and Marathi. Most videos are ready in 1 to 5 minutes.</p>
+                        </div>
+                        <div>
+                            <StartButton />
+                        </div>
+                    </div>
+                </section>
+            </main>
+
+            <footer className="border-t border-line">
+                <div className="mx-auto flex max-w-[1200px] flex-col gap-4 px-5 py-8 text-sm text-ink-3 sm:flex-row sm:items-center sm:justify-between sm:px-8">
+                    <Logo />
+                    <span>© 2026 Nativity.ai</span>
                 </div>
-
-                <UploadZone
-                  onFileSelect={handleFileSelect}
-                  isUploading={false}
-                  uploadProgress={0}
-                />
-
-                {selectedFile && (
-                  <motion.div
-                    initial={{ opacity: 0, scale: 0.9 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    className="flex justify-center"
-                  >
-                    <motion.button
-                      onClick={handleStartProcessing}
-                      whileHover={{ rotate: 0, y: -2, x: -2 }}
-                      whileTap={{ y: 4, x: 4 }}
-                      className="inline-flex items-center gap-2 px-8 py-4 bg-[#ba061b] text-white font-bold text-xl neo-border font-headline"
-                      style={{
-                        transform: 'rotate(-1deg)',
-                        boxShadow: '4px 4px 0px 0px #1A1A1A',
-                        transition: 'all 0.2s ease',
-                      }}
-                    >
-                      <Sparkles className="w-5 h-5" />
-                      Start Localization
-                      <ArrowRight className="w-5 h-5" />
-                    </motion.button>
-                  </motion.div>
-                )}
-              </motion.div>
-            )}
-
-            {appState === 'UPLOADING' && (
-              <motion.div key="uploading" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                <UploadZone onFileSelect={() => { }} isUploading={true} uploadProgress={uploadProgress} />
-              </motion.div>
-            )}
-
-            {appState === 'PROCESSING' && currentJob && (
-              <motion.div key="processing" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                <ProcessingStatus status={currentJob.status} progress={currentJob.progress} message={currentJob.message} />
-              </motion.div>
-            )}
-
-            {appState === 'COMPLETED' && currentJob && (
-              <motion.div key="completed" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-                <ResultCard job={currentJob} />
-              </motion.div>
-            )}
-
-            {appState === 'ERROR' && (
-              <motion.div
-                key="error"
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1 }}
-                className="text-center max-w-md mx-auto"
-              >
-                <div
-                  className="neo-border neo-shadow-lg p-8 space-y-4 bg-white"
-                >
-                  <div
-                    className="w-20 h-20 mx-auto neo-border neo-shadow flex items-center justify-center"
-                    style={{ backgroundColor: '#FF2D78' }}
-                  >
-                    <span className="text-4xl">😞</span>
-                  </div>
-                  <h2 className="text-2xl font-bold text-[#1A1A1A] font-headline">Something went wrong</h2>
-                  <p className="text-[#5c403d]">{error}</p>
-                  <motion.button
-                    onClick={handleReset}
-                    whileHover={{ y: -2, x: -2 }}
-                    whileTap={{ y: 2, x: 2 }}
-                    className="px-6 py-3 bg-[#ba061b] text-white font-bold neo-border font-mono-label uppercase tracking-wider"
-                    style={{ boxShadow: '4px 4px 0px 0px #1A1A1A' }}
-                  >
-                    Try Again
-                  </motion.button>
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </SignedIn>
-      </div>
-
-      {/* ── Footer ──────────────────────────────────────────── */}
-      <footer
-        className="mt-auto"
-        style={{ borderTop: '3px solid #1A1A1A', backgroundColor: '#e8e1da' }}
-      >
-        <div className="max-w-6xl mx-auto px-6 py-8 flex flex-col md:flex-row justify-between items-center gap-6">
-          <div className="text-xl font-bold font-headline text-[#ba061b] flex items-center gap-2">
-            <Zap className="w-5 h-5" />
-            Nativity.ai
-          </div>
-          <div className="font-mono-label flex gap-6 text-[#5c403d]">
-            <a className="hover:text-[#ba061b] transition-colors hover:underline decoration-[3px] underline-offset-4" href="#">Privacy</a>
-            <a className="hover:text-[#ba061b] transition-colors hover:underline decoration-[3px] underline-offset-4" href="#">Terms</a>
-            <a className="hover:text-[#ba061b] transition-colors hover:underline decoration-[3px] underline-offset-4" href="#">Support</a>
-          </div>
-          <div
-            className="font-bold bg-white px-4 py-2 neo-border neo-shadow"
-            style={{ transform: 'rotate(-1deg)' }}
-          >
-            Built with ❤️ for Bharat
-          </div>
+            </footer>
         </div>
-      </footer>
-    </main>
-  );
+    );
 }

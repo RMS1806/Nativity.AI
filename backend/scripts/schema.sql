@@ -60,3 +60,8 @@ CREATE TABLE IF NOT EXISTS shorts (
 
 CREATE INDEX IF NOT EXISTS idx_shorts_source_job ON shorts (source_job_id);
 CREATE INDEX IF NOT EXISTS idx_shorts_user_id    ON shorts (user_id);
+
+-- ── Migration 3: rename ──────────────────────────────────────────────────────
+-- display_name: the name the user gave the project. NULL means "use the file name".
+-- The storage key in input_file never changes.
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS display_name TEXT;

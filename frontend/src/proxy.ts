@@ -2,10 +2,9 @@ import { clerkMiddleware, createRouteMatcher } from "@clerk/nextjs/server";
 
 // Every app page needs a signed-in user; the landing page (/) stays public.
 const isProtectedRoute = createRouteMatcher([
-    "/dashboard(.*)",
-    "/audio-dub(.*)",
+    "/new(.*)",
+    "/projects(.*)",
     "/shorts(.*)",
-    "/shorts-upload(.*)",
 ]);
 
 export default clerkMiddleware(async (auth, req) => {

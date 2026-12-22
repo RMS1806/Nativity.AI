@@ -1,185 +1,116 @@
 @import "tailwindcss";
 
-/* ─── Neo Brutalism Design Tokens ──────────────────────────────── */
-:root {
-  /* Primary palette */
-  --color-primary: #ba061b;
-  --color-secondary: #8127cf;
-  --color-secondary-container: #9c48ea;
-  --color-tertiary: #0058be;
-  --color-success-lime: #BFFF00;
-  --color-warning-mango: #FBBF24;
-  --color-danger-pink: #FF2D78;
+/*
+  Nativity design tokens.
+  Oxblood and blush: wine-red grounds, warm light ink, one blush accent
+  for primary actions, progress, selection and the dubbed line.
+*/
+@theme {
+  --color-canvas: #2a1418;
+  --color-panel: #341a1f;
+  --color-sunken: #3d2127;
+  --color-hover: #3a1d23;
+  --color-field: #2f171b;
+  --color-deep: #1e0d10;
+  --color-screen: #140a0c;
+  --color-line: #4a2830;
+  --color-line-strong: #5e353d;
 
-  /* Surfaces */
-  --color-background: #fff8f1;
-  --color-surface: #fff8f1;
-  --color-surface-white: #FFFFFF;
-  --color-surface-container: #f4ede5;
-  --color-surface-container-high: #eee7df;
-  --color-surface-alt-lavender: #F3EDFF;
+  --color-ink: #f6ece8;
+  --color-ink-2: #e6d2cc;
+  --color-ink-3: #c7a9a8;
+  --color-ink-4: #ab8b8c;
 
-  /* Text */
-  --color-on-surface: #1e1b17;
-  --color-on-surface-variant: #5c403d;
-  --color-border-ink: #1A1A1A;
-  --color-on-primary: #ffffff;
-  --color-on-secondary: #ffffff;
+  --color-accent: #f0b9a6;
+  --color-accent-strong: #f6d3c6;
+  --color-accent-soft: #4a2a2c;
+  --color-accent-line: #7a4a45;
 
-  /* Fonts */
-  --font-headline: var(--font-space-grotesk), 'Space Grotesk', system-ui, sans-serif;
-  --font-body: var(--font-inter), 'Inter', system-ui, sans-serif;
-  --font-mono: var(--font-space-mono), 'Space Mono', monospace;
+  --color-primary: #f0b9a6;
+  --color-primary-hover: #f6cbbb;
+  --color-on-primary: #2a1418;
+
+  --color-ok: #8fd9ae;
+  --color-ok-soft: #1e3328;
+  --color-bad: #ff9f94;
+  --color-bad-soft: #4a1d22;
+  --color-danger: #e8695e;
+  --color-danger-hover: #ef7f75;
+  --color-on-danger: #2a1418;
+
+  --font-sans: var(--font-geist), var(--font-indic-deva), var(--font-indic-taml),
+    var(--font-indic-beng), var(--font-indic-telu), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", Menlo, monospace;
+
+  --radius-control: 8px;
+  --radius-panel: 12px;
+
+  --shadow-overlay: 0 16px 40px -8px rgb(0 0 0 / 0.55), 0 2px 8px rgb(0 0 0 / 0.3);
+  --shadow-frame: 0 30px 70px -24px rgb(0 0 0 / 0.6), 0 2px 10px rgb(0 0 0 / 0.25);
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@theme inline {
-  --color-background: var(--color-background);
-  --color-foreground: var(--color-on-surface);
-  --font-sans: var(--font-body);
-  --font-mono: var(--font-mono);
-}
-
-/* ─── Base ─────────────────────────────────────────────────────── */
-body {
-  background-color: var(--color-background);
-  color: var(--color-on-surface);
-  font-family: var(--font-body);
-  min-height: 100vh;
-}
-
-html {
-  scroll-behavior: smooth;
-}
-
-/* ─── Scrollbar ─────────────────────────────────────────────────── */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-track {
-  background: var(--color-surface-container);
-}
-::-webkit-scrollbar-thumb {
-  background: var(--color-border-ink);
-  border-radius: 0;
-  border: 2px solid var(--color-surface-container);
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--color-primary);
-}
-
-/* ─── Focus ─────────────────────────────────────────────────────── */
-*:focus-visible {
-  outline: 3px solid var(--color-primary);
-  outline-offset: 2px;
-}
-
-/* ─── Neo Brutalism Utility Classes ─────────────────────────────── */
-
-/* Standard shadow */
-.neo-shadow {
-  box-shadow: 4px 4px 0px 0px var(--color-border-ink);
-}
-
-/* Hover lift */
-.neo-shadow-hover {
-  transition: all 0.2s ease;
-}
-.neo-shadow-hover:hover {
-  box-shadow: 6px 6px 0px 0px var(--color-border-ink);
-  transform: translate(-2px, -2px);
-}
-
-/* Active press */
-.neo-shadow-active:active {
-  box-shadow: 0px 0px 0px 0px var(--color-border-ink);
-  transform: translate(4px, 4px);
-}
-
-/* Large shadow for modals/cards */
-.neo-shadow-lg {
-  box-shadow: 8px 8px 0px 0px var(--color-border-ink);
-}
-
-/* Neo Brutalism border */
-.neo-border {
-  border: 3px solid var(--color-border-ink);
-}
-
-/* Upload zone dashed border */
-.upload-dashed-border {
-  border: 4px dashed var(--color-border-ink);
-}
-
-/* ─── Typography ────────────────────────────────────────────────── */
-.font-headline {
-  font-family: var(--font-headline);
-}
-
-.font-body {
-  font-family: var(--font-body);
-}
-
-.font-mono-label {
-  font-family: var(--font-mono);
-  font-size: 14px;
-  line-height: 1.2;
-  letter-spacing: 0.05em;
-  font-weight: 500;
-}
-
-/* ─── Keyframes ─────────────────────────────────────────────────── */
-
-/* Subtle float for idle icons */
-@keyframes floatY {
-  0%, 100% { transform: translateY(0px); }
-  50%      { transform: translateY(-10px); }
-}
-
-.float-y {
-  animation: floatY 3s ease-in-out infinite;
-}
-
-/* Pulse animation for active processing step */
-@keyframes pulse-border {
-  0%, 100% { border-color: var(--color-warning-mango); }
-  50%      { border-color: var(--color-primary); }
-}
-
-.pulse-active {
-  animation: pulse-border 1.5s ease-in-out infinite;
-}
-
-/* Progress bar fill animation */
-@keyframes progressFill {
-  from { width: 0%; }
-  to   { width: var(--progress-width, 0%); }
-}
-
-.animate-progress-fill {
-  animation: progressFill 0.5s ease-out forwards;
-}
-
-/* Confetti fall animation */
-@keyframes confetti-fall {
-  0% {
-    opacity: 1;
-    top: -10%;
-    transform: translateX(0) rotate(0deg);
+@layer base {
+  html {
+    color-scheme: dark;
+    -webkit-text-size-adjust: 100%;
   }
-  100% {
-    opacity: 0;
-    top: 100%;
-    transform: translateX(100px) rotate(360deg);
+
+  body {
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-feature-settings: "ss01", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: var(--color-accent-soft);
+    color: var(--color-accent-strong);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  a {
+    text-underline-offset: 3px;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+    letter-spacing: -0.02em;
+  }
+
+  p {
+    text-wrap: pretty;
+  }
+
+  video {
+    background: var(--color-screen);
+  }
+
+  * {
+    scrollbar-color: var(--color-line-strong) transparent;
+    scrollbar-width: thin;
   }
 }
 
-/* Spin animation */
-@keyframes spin {
-  from { transform: rotate(0deg); }
-  to   { transform: rotate(360deg); }
+@layer utilities {
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
 }
 
-.animate-neo-spin {
-  animation: spin 1s linear infinite;
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

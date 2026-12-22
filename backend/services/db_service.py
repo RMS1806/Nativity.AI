@@ -136,6 +136,14 @@ class DBService:
         )
         return [dict(r) for r in rows or []]
 
+    def rename_job(self, user_id: str, job_id: str, display_name: Optional[str]) -> bool:
+        """Set (or clear, with None) the name shown for a job. Only the display name changes."""
+        _, rowcount = self._execute(
+            "UPDATE videos SET display_name = %s WHERE user_id = %s AND job_id = %s",
+            (display_name, user_id, job_id),
+        )
+        return rowcount > 0
+
     def delete_job(self, user_id: str, job_id: str) -> Optional[Dict[str, Any]]:
         """Delete a job owned by user_id. Returns the deleted row (for file cleanup) or None."""
         row, _ = self._execute(
@@ -172,12 +180,12 @@ class DBService:
         """Source videos that have at least one Short, with the video's file name and language."""
         rows, _ = self._execute(
             """
-            SELECT s.source_job_id, v.input_file, v.target_language,
+            SELECT s.source_job_id, v.input_file, v.display_name, v.target_language,
                    COUNT(s.short_id) AS shorts_count, MAX(s.created_at) AS last_created_at
             FROM shorts s
             LEFT JOIN videos v ON v.job_id = s.source_job_id
             WHERE s.user_id = %s
-            GROUP BY s.source_job_id, v.input_file, v.target_language
+            GROUP BY s.source_job_id, v.input_file, v.display_name, v.target_language
             ORDER BY last_created_at DESC
             """,
             (user_id,),
@@ -185,11 +193,29 @@ class DBService:
         )
         return [dict(r) for r in rows or []]
 
+    def short_titles(self, user_id: str, s3_keys: List[str]) -> Dict[str, str]:
+        """Titles of the user's Shorts by storage key (to name dubs made from a Short)."""
+        if not s3_keys:
+            return {}
+        rows, _ = self._execute(
+            "SELECT s3_key, title FROM shorts WHERE user_id = %s AND s3_key = ANY(%s)",
+            (user_id, list(s3_keys)),
+            fetch="all",
+        )
+        return {r["s3_key"]: r["title"] for r in rows or [] if r.get("title")}
+
     def user_owns_short_key(self, s3_key: str, user_id: str) -> bool:
         row, _ = self._execute(
             "SELECT 1 AS ok FROM shorts WHERE s3_key = %s AND user_id = %s", (s3_key, user_id), fetch="one",
         )
         return bool(row)
+
+    def rename_short(self, short_id: str, user_id: str, title: str) -> bool:
+        _, rowcount = self._execute(
+            "UPDATE shorts SET title = %s, updated_at = %s WHERE short_id = %s AND user_id = %s",
+            (title, utc_now(), short_id, user_id),
+        )
+        return rowcount > 0
 
     def delete_short(self, short_id: str, user_id: str) -> Optional[Dict[str, Any]]:
         row, _ = self._execute(

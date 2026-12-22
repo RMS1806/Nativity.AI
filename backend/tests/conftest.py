@@ -117,7 +117,7 @@ class FakeDB:
             job_type=job_type, status="pending", progress=0, message=message, error_message=None,
             output_url=None, output_s3_key=None, whatsapp_url=None, subtitle_s3_key=None,
             dub_audio_s3_key=None, file_size_mb=None, segments_count=None, words_localized=None,
-            cultural_report=None, cultural_analysis=None, draft_segments=None,
+            cultural_report=None, cultural_analysis=None, draft_segments=None, display_name=None,
             created_at=_now(), updated_at=_now(),
         )
 
@@ -161,6 +161,13 @@ class FakeDB:
                 if r["user_id"] == user_id and (r["job_type"] or "localization") in ("localization", "audio_dub")]
         return copy.deepcopy(sorted(rows, key=lambda r: r["created_at"], reverse=True)[:limit])
 
+    def rename_job(self, user_id, job_id, display_name):
+        row = self.videos.get(job_id)
+        if not row or row["user_id"] != user_id:
+            return False
+        row["display_name"] = display_name
+        return True
+
     def delete_job(self, user_id, job_id):
         row = self.videos.get(job_id)
         if not row or row["user_id"] != user_id:
@@ -180,8 +187,19 @@ class FakeDB:
         return [{"source_job_id": i, "shorts_count": sum(1 for s in self.shorts.values() if s["source_job_id"] == i)}
                 for i in ids]
 
+    def short_titles(self, user_id, s3_keys):
+        return {s["s3_key"]: s["title"] for s in self.shorts.values()
+                if s["user_id"] == user_id and s["s3_key"] in s3_keys}
+
     def user_owns_short_key(self, s3_key, user_id):
         return any(s["s3_key"] == s3_key and s["user_id"] == user_id for s in self.shorts.values())
+
+    def rename_short(self, short_id, user_id, title):
+        short = self.shorts.get(short_id)
+        if not short or short["user_id"] != user_id:
+            return False
+        short["title"] = title
+        return True
 
     def delete_short(self, short_id, user_id):
         short = self.shorts.get(short_id)
