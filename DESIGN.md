@@ -27,7 +27,8 @@ Geist for everything; Geist Mono only for timecodes and durations. Indic scripts
 Controls 8px radius, panels 12px, dialogs 14px. Elevation is a hairline border. Shadows only on overlays (dialog, toasts) and the landing hero's product frame.
 
 ## Components (frontend/src/components)
-- `ui.tsx`: Button (primary, secondary, ghost, danger; sm, md, lg), LinkButton, StatusBadge (Queued, Processing, Ready, Failed), Panel, PageHeader, Skeleton, Spinner, Logo.
+- `ui.tsx`: Button (primary, secondary, ghost, danger; sm, md, lg), LinkButton, StatusBadge (Queued, Processing, Ready, Failed), Panel, PageHeader, Skeleton, Spinner.
+- `logo.tsx`: the Nativity.Ai mark. At rest an N (cream uprights, blush diagonal with a soft voice wave); on hover or keyboard focus of its link the three strokes fold into a play button that pulses and sends out echo rings, easing back when the pointer leaves. Reduced motion shows the still N. The favicon (`app/icon.svg`) is the still N.
 - `confirm-dialog.tsx`: native `<dialog>` for destructive confirmations only.
 - `dropzone.tsx`: video picker with preview, size, duration and upload progress.
 - `app-shell.tsx`: 248px sidebar on desktop (New dub, Projects, Shorts, account), top bar plus full-screen menu on mobile.

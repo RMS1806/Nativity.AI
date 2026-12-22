@@ -109,16 +109,3 @@ export function PageHeader({ title, description, actions }:
 export function Skeleton({ className }: { className?: string }) {
     return <div className={cn('animate-pulse rounded-md bg-sunken', className)} aria-hidden />;
 }
-
-export function Logo({ className }: { className?: string }) {
-    return (
-        <span className={cn('inline-flex items-center gap-2 font-semibold tracking-[-0.02em] text-ink', className)}>
-            <svg viewBox="0 0 24 24" className="size-6" aria-hidden>
-                <rect width="24" height="24" rx="6" fill="#f0b9a6" />
-                <path d="M7 16.5V7.5l10 9v-9" stroke="#2a1418" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-                <circle cx="17" cy="16.5" r="1.6" fill="#2a1418" />
-            </svg>
-            <span className="text-[17px]">Nativity<span className="text-ink-3">.ai</span></span>
-        </span>
-    );
-}
