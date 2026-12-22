@@ -14,13 +14,23 @@ from services.gemini_service import gemini_service
 from services.job_service import job_service
 from services.s3_service import s3_service, safe_filename
 import tasks
-from tasks import run_audio_localization, run_localization
+from services.job_service import loads_json
+from tasks import run_after_review, run_audio_localization, run_localization
 
 router = APIRouter(prefix="/api/video", tags=["Video Localization"])
 
 
 class MetadataRequest(BaseModel):
     job_id: str
+
+
+class ScriptLine(BaseModel):
+    index: int = Field(ge=0)
+    translated_text: str = Field(max_length=2000)
+
+
+class ApproveRequest(BaseModel):
+    lines: list[ScriptLine] = Field(default_factory=list, description="Edited lines only")
 
 
 class RenameRequest(BaseModel):
@@ -64,7 +74,10 @@ def _start(request: LocalizationRequest, user_id: str, background: BackgroundTas
     assert_file_key_owned(request.file_key, user_id)
     language = request.target_language.value
     job_id = job_service.create_job(user_id, request.file_key, language, job_type)
-    background.add_task(runner, job_id, user_id, request.file_key, language)
+    if request.review:
+        background.add_task(runner, job_id, user_id, request.file_key, language, True)
+    else:
+        background.add_task(runner, job_id, user_id, request.file_key, language)
     return {"job_id": job_id, "status": "pending", "message": "Job started. Poll /api/video/job/{job_id}."}
 
 
@@ -102,6 +115,24 @@ def get_job_status(job_id: str, user_id: str = Depends(get_current_user_id)):
     if "results" in response:
         response["results"]["whatsapp_status"] = tasks.whatsapp_status(job_id)
     return response
+
+
+@router.post("/{job_id}/approve")
+def approve_script(job_id: str, request: ApproveRequest, background: BackgroundTasks,
+                   user_id: str = Depends(get_current_user_id)):
+    """The creator has checked the script: apply their edits and voice it."""
+    row = get_owned_job(job_id, user_id)
+    if row.get("status") != "review":
+        raise HTTPException(status_code=400, detail="This script is not waiting for review.")
+    segments = loads_json(row.get("draft_segments"), [])
+    for line in request.lines:
+        if line.index < len(segments):
+            segments[line.index]["translated_text"] = " ".join(line.translated_text.split())
+    if not any((s.get("translated_text") or "").strip() for s in segments):
+        raise HTTPException(status_code=400, detail="The script is empty. Keep at least one line.")
+    db_service.approve_script(job_id, segments)
+    background.add_task(run_after_review, job_id, user_id)
+    return {"job_id": job_id, "status": "pending"}
 
 
 @router.post("/{job_id}/retry")

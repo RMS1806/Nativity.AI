@@ -136,6 +136,30 @@ class DBService:
         )
         return [dict(r) for r in rows or []]
 
+    def save_for_review(self, job_id: str, segments: list, cultural_report, cultural_analysis) -> None:
+        """Pause a job after translation: the draft script waits for the creator."""
+        self._execute(
+            """
+            UPDATE videos SET status = 'review', progress = 45,
+                message = 'The script is ready for you to check.',
+                draft_segments = %s, cultural_report = %s, cultural_analysis = %s, updated_at = %s
+            WHERE job_id = %s
+            """,
+            (_json_or_none(segments), _json_or_none(cultural_report), _json_or_none(cultural_analysis),
+             utc_now(), job_id),
+        )
+
+    def approve_script(self, job_id: str, segments: list) -> None:
+        """The creator's checked script; the job continues from voicing."""
+        self._execute(
+            """
+            UPDATE videos SET status = 'pending', progress = 45, message = 'Generating the voice...',
+                approved_segments = %s, updated_at = %s
+            WHERE job_id = %s
+            """,
+            (_json_or_none(segments), utc_now(), job_id),
+        )
+
     def set_whatsapp_key(self, job_id: str, key: str) -> None:
         self._execute("UPDATE videos SET whatsapp_url = %s WHERE job_id = %s", (key, job_id))
 

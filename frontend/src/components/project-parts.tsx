@@ -158,6 +158,70 @@ export function Script({ segments }: { segments: Segment[] }) {
     );
 }
 
+/* ── Script review ────────────────────────────────────────────────────── */
+
+/** The draft script, editable line by line, before anything is voiced. */
+export function ScriptReview({ segments, rtl, onApprove }: {
+    segments: Segment[];
+    rtl?: boolean;
+    onApprove: (lines: { index: number; translated_text: string }[]) => Promise<void>;
+}) {
+    const [texts, setTexts] = useState(() => segments.map((s) => s.translated_text ?? ''));
+    const [busy, setBusy] = useState(false);
+    const changed = texts.map((t, i) => t.trim() !== (segments[i].translated_text ?? '').trim());
+    const edits = changed.filter(Boolean).length;
+
+    const approve = async () => {
+        setBusy(true);
+        try {
+            await onApprove(texts.map((t, i) => ({ index: i, translated_text: t })).filter((_, i) => changed[i]));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <div className="max-w-4xl">
+            <Panel className="overflow-hidden">
+                <div className="border-b border-line px-5 py-4">
+                    <h2 className="text-[17px] font-semibold">Check the script before it is voiced</h2>
+                    <p className="mt-1 text-sm leading-relaxed text-ink-3">
+                        Fix any line, then generate the voice. Shorter lines sound more natural. Clear a line to leave it out.
+                    </p>
+                </div>
+                <ol className="divide-y divide-line">
+                    {segments.map((seg, i) => (
+                        <li key={i} className={cn('grid gap-x-5 gap-y-2 px-5 py-4 sm:grid-cols-[56px_minmax(0,1fr)]', changed[i] && 'bg-accent-soft/40')}>
+                            <span className="font-mono text-xs text-ink-4 tabular sm:pt-1">{clock(seg.start_time)}</span>
+                            <div className="min-w-0">
+                                <p className="text-[13px] leading-relaxed text-ink-3">{seg.original_text}</p>
+                                <textarea
+                                    value={texts[i]}
+                                    onChange={(e) => setTexts((all) => all.map((t, j) => (j === i ? e.target.value : t)))}
+                                    rows={2}
+                                    dir={rtl ? 'rtl' : undefined}
+                                    disabled={busy}
+                                    aria-label={`Line ${i + 1}, ${seg.original_text ?? ''}`}
+                                    className={cn(
+                                        'mt-2 block w-full resize-y rounded-[var(--radius-control)] border bg-field px-3 py-2 text-[15px] leading-relaxed text-ink outline-none transition-colors placeholder:text-ink-4 focus:border-accent',
+                                        changed[i] ? 'border-accent/60' : 'border-line',
+                                    )}
+                                />
+                            </div>
+                        </li>
+                    ))}
+                </ol>
+            </Panel>
+            <div className="sticky bottom-4 z-10 mt-4 flex items-center justify-between gap-3 rounded-[var(--radius-panel)] border border-line bg-panel px-5 py-3 shadow-[0_8px_30px_rgb(0_0_0/0.35)]">
+                <span className="text-sm text-ink-3 tabular" aria-live="polite">
+                    {edits === 0 ? `${segments.length} lines, no changes yet` : `${edits} ${edits === 1 ? 'line' : 'lines'} edited`}
+                </span>
+                <Button onClick={approve} loading={busy}>Generate voice</Button>
+            </div>
+        </div>
+    );
+}
+
 /* ── Cultural notes ───────────────────────────────────────────────────── */
 
 export function CulturalNotes({ report, insights }: { report?: CulturalReport; insights: CulturalInsight[] }) {

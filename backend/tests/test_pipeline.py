@@ -245,3 +245,25 @@ def test_shorts_run_is_a_job_with_progress_and_failure(tmp_path, fake_db, fake_s
     tasks.run_shorts_generation("run2", "src", "u1", key, 3)
     assert fake_db.videos["run2"]["status"] == "failed"
     assert "No clear standalone moments" in fake_db.videos["run2"]["error_message"]
+
+
+@pytest.mark.parametrize("job_type", ["localization", "audio_dub"])
+def test_review_then_voice_the_approved_script(job_type, uploaded, fake_db, fake_storage, tts_tones, monkeypatch):
+    monkeypatch.setattr(tasks.gemini_service, "analyze_video", lambda **kw: analysis())
+    monkeypatch.setattr(tasks.gemini_service, "analyze_audio", lambda *a, **kw: analysis())
+    job_id = start(fake_db, uploaded, job_type)
+    runner = tasks.run_localization if job_type == "localization" else tasks.run_audio_localization
+    runner(job_id, "u1", uploaded, "hindi", True)
+    row = fake_db.videos[job_id]
+    assert row["status"] == "review" and row["output_s3_key"] is None
+    draft = __import__("json").loads(row["draft_segments"])
+    assert all(s["speaker_gender"] == "male" for s in draft)      # video default written onto each line
+
+    draft[1]["translated_text"] = "आसान"
+    fake_db.approve_script(job_id, draft)
+    tasks.run_after_review(job_id, "u1")
+    row = fake_db.videos[job_id]
+    assert row["status"] == "complete", row["error_message"]
+    assert __import__("json").loads(row["draft_segments"])[1]["translated_text"] == "आसान"
+    assert row["output_s3_key"] in fake_storage.objects
+

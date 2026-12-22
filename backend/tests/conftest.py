@@ -10,6 +10,7 @@ FFmpeg is real: media tests generate their own short clips with lavfi.
 """
 
 import copy
+import json
 import os
 import shutil
 import subprocess
@@ -96,6 +97,10 @@ def mean_volume(path, start, duration):
 
 # ── Fakes ────────────────────────────────────────────────────────────────────
 
+def _dumps(value):
+    return json.dumps(value) if value else None
+
+
 def _now(offset_s=0):
     return (datetime.now(timezone.utc) + timedelta(seconds=offset_s)).isoformat().replace("+00:00", "Z")
 
@@ -166,6 +171,15 @@ class FakeDB:
         rows = [r for r in self.videos.values()
                 if r["user_id"] == user_id and r["job_type"] == "shorts" and r["status"] != "complete"]
         return copy.deepcopy(sorted(rows, key=lambda r: r["created_at"], reverse=True))
+
+    def save_for_review(self, job_id, segments, cultural_report, cultural_analysis):
+        self.videos[job_id].update(status="review", progress=45, message="The script is ready for you to check.",
+                                   draft_segments=_dumps(segments), cultural_report=_dumps(cultural_report),
+                                   cultural_analysis=_dumps(cultural_analysis), updated_at=_now())
+
+    def approve_script(self, job_id, segments):
+        self.videos[job_id].update(status="pending", progress=45, message="Generating the voice...",
+                                   approved_segments=_dumps(segments), updated_at=_now())
 
     def set_whatsapp_key(self, job_id, key):
         self.videos[job_id]["whatsapp_url"] = key

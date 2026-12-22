@@ -15,6 +15,7 @@ def client(fake_db, fake_storage, monkeypatch):
     monkeypatch.setattr(routes.video, "run_localization", lambda *a: started.append(("video", a)))
     monkeypatch.setattr(routes.video, "run_audio_localization", lambda *a: started.append(("audio", a)))
     monkeypatch.setattr(routes.shorts, "run_shorts_generation", lambda *a: started.append(("shorts", a)))
+    monkeypatch.setattr(routes.video, "run_after_review", lambda *a: started.append(("after_review", a)))
     app.dependency_overrides[get_current_user_id] = lambda: "user_a"
     with TestClient(app) as c:
         c.started = started
@@ -327,4 +328,29 @@ def test_failed_dub_can_be_tried_again_from_the_same_upload(client, fake_db, fak
     fake_db.create_job("theirs", "user_b", "uploads/user_b/x/z.mp4", "hindi")
     fake_db.fail_job("theirs", "x", "x")
     assert client.post("/api/video/theirs/retry").status_code == 404
+
+
+def test_review_pauses_then_voices_the_edited_script(client, fake_db):
+    job_id = client.post("/api/video/localize", json={"file_key": own_key(), "review": True}).json()["job_id"]
+    assert client.started[-1] == ("video", (job_id, "user_a", own_key(), "hindi", True))
+    draft = [{"start_time": "00:01.00", "end_time": "00:02.00", "original_text": "Hi", "translated_text": "नमस्कार"},
+             {"start_time": "00:03.00", "end_time": "00:04.00", "original_text": "Bye", "translated_text": "अलविदा"}]
+    assert client.post(f"/api/video/{job_id}/approve", json={}).status_code == 400   # not paused yet
+    fake_db.save_for_review(job_id, draft, {}, [])
+    fake_db.videos[job_id]["updated_at"] = "2020-01-01T00:00:00Z"          # waiting for hours is fine
+    body = client.get(f"/api/video/job/{job_id}").json()
+    assert body["status"] == "review" and body["review"]["segments"][0]["translated_text"] == "नमस्कार"
+
+    edits = {"lines": [{"index": 0, "translated_text": "  नमस्ते   दोस्तों "}, {"index": 9, "translated_text": "x"}]}
+    assert client.post(f"/api/video/{job_id}/approve", json=edits).json()["status"] == "pending"
+    assert client.started[-1] == ("after_review", (job_id, "user_a"))
+    approved = __import__("json").loads(fake_db.videos[job_id]["approved_segments"])
+    assert [l["translated_text"] for l in approved] == ["नमस्ते दोस्तों", "अलविदा"]
+
+
+def test_review_refuses_an_empty_script(client, fake_db):
+    fake_db.create_job("j", "user_a", own_key(), "hindi")
+    fake_db.save_for_review("j", [{"start_time": "00:01", "end_time": "00:02", "translated_text": "एक"}], {}, [])
+    r = client.post("/api/video/j/approve", json={"lines": [{"index": 0, "translated_text": "   "}]})
+    assert r.status_code == 400
 

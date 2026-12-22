@@ -3,6 +3,7 @@ export type JobStatus =
     | 'analyzing'
     | 'generating_audio'
     | 'stitching'
+    | 'review'
     | 'complete'
     | 'failed';
 
@@ -66,6 +67,8 @@ export interface LocalizationJob {
     created_at?: string;
     input_url?: string | null;
     results?: JobResults;
+    /** Present while the job waits for the creator to check the script. */
+    review?: { segments: Segment[] };
 }
 
 export interface LocalizationResponse {

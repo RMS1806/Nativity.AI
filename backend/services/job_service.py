@@ -101,7 +101,8 @@ class JobService:
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         """The job row, after marking it failed if its pipeline has stopped heartbeating."""
         row = self.db.get_job(job_id)
-        if not row or row.get("status") in [s.value for s in TERMINAL_STATUSES]:
+        waiting = [s.value for s in TERMINAL_STATUSES] + [JobStatus.REVIEW.value]   # nothing is running
+        if not row or row.get("status") in waiting:
             return row
         updated = _parse_time(row.get("updated_at")) or _parse_time(row.get("created_at"))
         if updated and (datetime.now(timezone.utc) - updated).total_seconds() > STALE_AFTER_S:
@@ -126,6 +127,8 @@ class JobService:
         }
         if response["status"] == JobStatus.COMPLETE.value:
             response["results"] = self.results(row)
+        elif response["status"] == JobStatus.REVIEW.value:
+            response["review"] = {"segments": loads_json(row.get("draft_segments"), [])}
         return response
 
     def results(self, row: Dict[str, Any]) -> Dict[str, Any]:

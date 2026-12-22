@@ -37,6 +37,7 @@ function NewDub() {
     const [file, setFile] = useState<File | null>(null);
     const [language, setLanguage] = useState('hindi');
     const [output, setOutput] = useState<Output>(params.get('mode') === 'audio' ? 'audio' : 'video');
+    const [review, setReview] = useState(false);
     const [progress, setProgress] = useState<number | null>(null);
     const [error, setError] = useState<string | null>(null);
 
@@ -50,7 +51,7 @@ function NewDub() {
             const token = await getToken();
             if (!token) throw new Error('Please sign in again.');
             const key = await uploadVideo(file, token, setProgress);
-            const { job_id } = await startLocalization(key, language, token, output === 'audio');
+            const { job_id } = await startLocalization(key, language, token, output === 'audio', review);
             router.push(`/projects/${job_id}`);
         } catch (err) {
             setError(errorMessage(err, 'The upload did not finish. Check your connection and try again.'));
@@ -120,6 +121,14 @@ function NewDub() {
                         );
                     })}
                 </div>
+                <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-[10px] border border-line bg-panel p-4 transition-colors hover:border-line-strong has-[:checked]:border-accent has-[:checked]:bg-accent-soft">
+                    <input type="checkbox" checked={review} onChange={(e) => setReview(e.target.checked)} disabled={busy}
+                        className="mt-0.5 size-4 shrink-0 accent-[var(--color-accent)]" />
+                    <span>
+                        <span className="block text-sm font-medium">Let me check the script first</span>
+                        <span className="mt-1 block text-[13px] leading-relaxed text-ink-3">The dub pauses after translation so you can fix any line before it is voiced.</span>
+                    </span>
+                </label>
             </Step>
 
             <div className="flex flex-col-reverse items-stretch gap-3 border-t border-line pt-7 sm:flex-row sm:items-center sm:justify-end">

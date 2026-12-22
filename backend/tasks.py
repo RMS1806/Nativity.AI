@@ -24,7 +24,7 @@ from models import JobStatus
 from services.db_service import db_service
 from services.ffmpeg_service import ffmpeg_service, format_timestamp, parse_timestamp
 from services.gemini_service import gemini_service
-from services.job_service import job_service
+from services.job_service import job_service, loads_json
 from services.s3_service import s3_service
 from services.tts_service import MAX_RATE_PERCENT, TTSService, resolve_gender
 
@@ -278,123 +278,183 @@ def analyze_video_source(job_id: str, video_url: str, language: str,
 
 # ── Pipelines ────────────────────────────────────────────────────────────────
 
-def run_localization(job_id: str, user_id: str, file_key: str, target_language: str) -> None:
-    _run_job(job_id, lambda: _localize(job_id, file_key, target_language))
+def run_localization(job_id: str, user_id: str, file_key: str, target_language: str, review: bool = False) -> None:
+    _run_job(job_id, lambda: _localize(job_id, file_key, target_language, review))
 
 
-def _localize(job_id: str, file_key: str, language: str) -> None:
+def run_audio_localization(job_id: str, user_id: str, file_key: str, target_language: str,
+                           review: bool = False) -> None:
+    _run_job(job_id, lambda: _localize_audio(job_id, file_key, target_language, review))
+
+
+def run_after_review(job_id: str, user_id: str) -> None:
+    """Second half of a job the creator paused to check: voice the approved script and mix."""
+    _run_job(job_id, lambda: _continue_after_review(job_id))
+
+
+def _pause_for_review(job_id: str, analysis: dict) -> None:
+    """
+    Stop after translation and keep the draft for the creator. The video-wide
+    voice gender is written onto lines that have none, so the second half
+    needs nothing but the script.
+    """
+    default = resolve_gender(analysis.get("tts_instructions"))
+    for seg in analysis["segments"]:
+        if not seg.get("speaker_gender"):
+            seg["speaker_gender"] = default
+    db_service.save_for_review(job_id, analysis["segments"], analysis.get("cultural_report"),
+                               analysis.get("cultural_analysis"))
+    print(f"[Job {job_id[:8]}] waiting for the creator to check the script")
+
+
+def _continue_after_review(job_id: str) -> None:
+    row = db_service.get_job(job_id)
+    if not row:
+        raise PipelineError("This job no longer exists.")
+    segments = loads_json(row.get("approved_segments"), None) or loads_json(row.get("draft_segments"), [])
+    analysis = {
+        "segments": segments,
+        "cultural_report": loads_json(row.get("cultural_report"), {}),
+        "cultural_analysis": loads_json(row.get("cultural_analysis"), []),
+    }
+    language = row.get("target_language") or "hindi"
+    if row.get("job_type") == "audio_dub":
+        with _workspace(f"nativity_audio_{job_id[:8]}_") as tmp:
+            _finish_audio(job_id, row["input_file"], language, analysis, tmp)
+    else:
+        with _workspace(f"nativity_{job_id[:8]}_") as tmp:
+            _finish_video(job_id, row["input_file"], language, analysis, tmp)
+
+
+def _localize(job_id: str, file_key: str, language: str, review: bool = False) -> None:
     video_url = _require_public_url(file_key)
     with _workspace(f"nativity_{job_id[:8]}_") as tmp:
         local_video = os.path.join(tmp, "input.mp4")
-        output_video = os.path.join(tmp, "localized.mp4")
-
         job_service.update(job_id, JobStatus.ANALYZING, 10, "Getting your video ready...")
         _download(file_key, local_video)
         job_service.update(job_id, progress=15, message="Gemini is analyzing your video...")
         analysis = _check_analysis(analyze_video_source(job_id, video_url, language, local_video, tmp))
-        segments = analysis["segments"]
-        job_service.update(job_id, progress=45, message=f"Analysis complete! Found {len(segments)} segments")
-
-        clips = _synthesize(job_id, analysis, language, tmp)
-
-
-        job_service.update(job_id, JobStatus.STITCHING, 75, "Mixing the dubbed audio into your video...")
-        stitched = ffmpeg_service.stitch_video(local_video, clips, output_video)
-        if not stitched.success:
-            raise PipelineError(f"Video stitching failed: {stitched.error}")
-        os.remove(local_video)
-        shutil.rmtree(os.path.join(tmp, "tts"), ignore_errors=True)
-
-        job_service.update(job_id, progress=85, message="Uploading your localized video...")
-        prefix = f"outputs/{job_id}"
-
-        # Audio-only track, for YouTube's multi-language audio feature.
-        dub_key = None
-        dub_path = os.path.join(tmp, "dub_audio.aac")
-        if ffmpeg_service.extract_track(output_video, dub_path):
-            dub_key = f"{prefix}/dub_audio_{language}.aac"
-            if "error" in s3_service.upload_file(dub_path, dub_key):
-                dub_key = None
-
-        output_key = f"{prefix}/localized_{language}.mp4"
-        up = s3_service.upload_file(output_video, output_key)
-        if "error" in up:
-            raise PipelineError(f"Upload failed: {up['error']}")
-
-        subtitle_key = f"{prefix}/subtitles_{language}.vtt"
-        vtt_path = os.path.join(tmp, "subtitles.vtt")
-        with open(vtt_path, "w", encoding="utf-8", newline="\n") as f:
-            f.write(build_vtt(segments))
-        if "error" in s3_service.upload_file(vtt_path, subtitle_key):
-            subtitle_key = None
-
-        job_service.complete_job(
-            job_id,
-            output_s3_key=output_key,
-            subtitle_s3_key=subtitle_key,
-            dub_audio_s3_key=dub_key,
-            file_size_mb=stitched.file_size_mb,
-            results={
-                "segments": segments,
-                "segments_count": len(segments),
-                "words_localized": _words(segments),
-                "cultural_report": analysis.get("cultural_report"),
-                "cultural_analysis": analysis.get("cultural_analysis"),
-            },
-        )
-        print(f"[Job {job_id[:8]}] complete")
+        if review:
+            _pause_for_review(job_id, analysis)
+            return
+        job_service.update(job_id, progress=45, message=f"Analysis complete! Found {len(analysis['segments'])} segments")
+        _finish_video(job_id, file_key, language, analysis, tmp)
 
 
-def run_audio_localization(job_id: str, user_id: str, file_key: str, target_language: str) -> None:
-    _run_job(job_id, lambda: _localize_audio(job_id, file_key, target_language))
+def _finish_video(job_id: str, file_key: str, language: str, analysis: dict, tmp: str) -> None:
+    """Voice the script, mix it into the video, upload the results and complete the job."""
+    segments = analysis["segments"]
+    local_video = os.path.join(tmp, "input.mp4")
+    output_video = os.path.join(tmp, "localized.mp4")
+
+    clips = _synthesize(job_id, analysis, language, tmp)
+    if not os.path.exists(local_video):
+        _download(file_key, local_video)
+
+    job_service.update(job_id, JobStatus.STITCHING, 75, "Mixing the dubbed audio into your video...")
+    stitched = ffmpeg_service.stitch_video(local_video, clips, output_video)
+    if not stitched.success:
+        raise PipelineError(f"Video stitching failed: {stitched.error}")
+    os.remove(local_video)
+    shutil.rmtree(os.path.join(tmp, "tts"), ignore_errors=True)
+
+    job_service.update(job_id, progress=85, message="Uploading your localized video...")
+    prefix = f"outputs/{job_id}"
+
+    # Audio-only track, for YouTube's multi-language audio feature.
+    dub_key = None
+    dub_path = os.path.join(tmp, "dub_audio.aac")
+    if ffmpeg_service.extract_track(output_video, dub_path):
+        dub_key = f"{prefix}/dub_audio_{language}.aac"
+        if "error" in s3_service.upload_file(dub_path, dub_key):
+            dub_key = None
+
+    output_key = f"{prefix}/localized_{language}.mp4"
+    up = s3_service.upload_file(output_video, output_key)
+    if "error" in up:
+        raise PipelineError(f"Upload failed: {up['error']}")
+
+    subtitle_key = f"{prefix}/subtitles_{language}.vtt"
+    vtt_path = os.path.join(tmp, "subtitles.vtt")
+    with open(vtt_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(build_vtt(segments))
+    if "error" in s3_service.upload_file(vtt_path, subtitle_key):
+        subtitle_key = None
+
+    job_service.complete_job(
+        job_id,
+        output_s3_key=output_key,
+        subtitle_s3_key=subtitle_key,
+        dub_audio_s3_key=dub_key,
+        file_size_mb=stitched.file_size_mb,
+        results={
+            "segments": segments,
+            "segments_count": len(segments),
+            "words_localized": _words(segments),
+            "cultural_report": analysis.get("cultural_report"),
+            "cultural_analysis": analysis.get("cultural_analysis"),
+        },
+    )
+    print(f"[Job {job_id[:8]}] complete")
 
 
-def _localize_audio(job_id: str, file_key: str, language: str) -> None:
+def _localize_audio(job_id: str, file_key: str, language: str, review: bool = False) -> None:
     with _workspace(f"nativity_audio_{job_id[:8]}_") as tmp:
         analysis_audio = os.path.join(tmp, "analysis.m4a")
-        original_audio = os.path.join(tmp, "original.m4a")
-        output_path = os.path.join(tmp, "dubbed.aac")
-
         job_service.update(job_id, JobStatus.ANALYZING, 10, "Extracting audio track...")
         source = _download(file_key, os.path.join(tmp, "input.mp4"))
         if not ffmpeg_service.extract_audio(source, analysis_audio, for_analysis=True):
             raise PipelineError("Could not read the video's audio track.")
-        if not ffmpeg_service.extract_audio(source, original_audio):
-            raise PipelineError("Could not extract the original audio.")
-        os.remove(source)
 
         job_service.update(job_id, progress=25, message="Gemini is analyzing the audio...")
         analysis = _check_analysis(gemini_service.analyze_audio(analysis_audio, target_language=language))
-        segments = analysis["segments"]
-        job_service.update(job_id, progress=45, message=f"Analysis done! {len(segments)} segments found")
+        if review:
+            _pause_for_review(job_id, analysis)
+            return
+        job_service.update(job_id, progress=45, message=f"Analysis done! {len(analysis['segments'])} segments found")
+        _finish_audio(job_id, file_key, language, analysis, tmp)
 
-        clips = _synthesize(job_id, analysis, language, tmp)
 
-        job_service.update(job_id, JobStatus.STITCHING, 75, "Mixing dubbed audio track...")
-        mixed = ffmpeg_service.mix_audio_dub(original_audio, clips, output_path)
-        if not mixed.success:
-            raise PipelineError(f"Audio mix failed: {mixed.error}")
+def _finish_audio(job_id: str, file_key: str, language: str, analysis: dict, tmp: str) -> None:
+    """Voice the script, mix it over the original audio, upload and complete the job."""
+    segments = analysis["segments"]
+    source = os.path.join(tmp, "input.mp4")
+    original_audio = os.path.join(tmp, "original.m4a")
+    output_path = os.path.join(tmp, "dubbed.aac")
 
-        job_service.update(job_id, progress=90, message="Uploading dubbed audio...")
-        output_key = f"outputs/{job_id}/dubbed_audio_{language}.aac"
-        up = s3_service.upload_file(output_path, output_key)
-        if "error" in up:
-            raise PipelineError(f"Upload failed: {up['error']}")
+    if not os.path.exists(source):
+        _download(file_key, source)
+    if not ffmpeg_service.extract_audio(source, original_audio):
+        raise PipelineError("Could not extract the original audio.")
+    os.remove(source)
 
-        job_service.complete_job(
-            job_id,
-            output_s3_key=output_key,
-            dub_audio_s3_key=output_key,
-            file_size_mb=mixed.file_size_mb,
-            results={
-                "segments": segments,
-                "segments_count": len(segments),
-                "words_localized": _words(segments),
-                "cultural_report": analysis.get("cultural_report"),
-                "cultural_analysis": analysis.get("cultural_analysis"),
-            },
-        )
-        print(f"[Job {job_id[:8]}] audio dub complete")
+    clips = _synthesize(job_id, analysis, language, tmp)
+
+    job_service.update(job_id, JobStatus.STITCHING, 75, "Mixing dubbed audio track...")
+    mixed = ffmpeg_service.mix_audio_dub(original_audio, clips, output_path)
+    if not mixed.success:
+        raise PipelineError(f"Audio mix failed: {mixed.error}")
+
+    job_service.update(job_id, progress=90, message="Uploading dubbed audio...")
+    output_key = f"outputs/{job_id}/dubbed_audio_{language}.aac"
+    up = s3_service.upload_file(output_path, output_key)
+    if "error" in up:
+        raise PipelineError(f"Upload failed: {up['error']}")
+
+    job_service.complete_job(
+        job_id,
+        output_s3_key=output_key,
+        dub_audio_s3_key=output_key,
+        file_size_mb=mixed.file_size_mb,
+        results={
+            "segments": segments,
+            "segments_count": len(segments),
+            "words_localized": _words(segments),
+            "cultural_report": analysis.get("cultural_report"),
+            "cultural_analysis": analysis.get("cultural_analysis"),
+        },
+    )
+    print(f"[Job {job_id[:8]}] audio dub complete")
 
 
 def run_shorts_generation(run_id: str, source_job_id: str, user_id: str, video_key: str,

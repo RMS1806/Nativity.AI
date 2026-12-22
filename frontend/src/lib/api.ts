@@ -57,10 +57,10 @@ export async function uploadVideo(file: File, token: string, onProgress?: (perce
 }
 
 export async function startLocalization(fileKey: string, targetLanguage: string, token: string,
-                                        audioOnly = false): Promise<LocalizationResponse> {
+                                        audioOnly = false, review = false): Promise<LocalizationResponse> {
     const { data } = await api.post<LocalizationResponse>(
         audioOnly ? '/api/video/localize-audio' : '/api/video/localize',
-        { file_key: fileKey, target_language: targetLanguage },
+        { file_key: fileKey, target_language: targetLanguage, review },
         { headers: authHeaders(token) },
     );
     return data;
@@ -96,6 +96,12 @@ export async function getJob(jobId: string, getToken: TokenGetter): Promise<Loca
 export async function renameProject(jobId: string, name: string, getToken: TokenGetter): Promise<{ title: string | null }> {
     const { data } = await api.patch<{ title: string | null }>(`/api/video/${jobId}`, { name }, { headers: await bearer(getToken) });
     return data;
+}
+
+/** Voices a script the creator has checked. lines: only the edited ones. */
+export async function approveScript(jobId: string, lines: { index: number; translated_text: string }[],
+                                    getToken: TokenGetter): Promise<void> {
+    await api.post(`/api/video/${jobId}/approve`, { lines }, { headers: await bearer(getToken) });
 }
 
 /** Starts a failed dub again from the same upload. Returns the new job's id. */

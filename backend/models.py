@@ -28,6 +28,7 @@ class VideoUploadResponse(BaseModel):
 class LocalizationRequest(BaseModel):
     file_key: str = Field(..., description="Storage key of the uploaded video")
     target_language: TargetLanguage = Field(default=TargetLanguage.HINDI)
+    review: bool = Field(default=False, description="Pause after translation so the creator can edit the script")
 
 
 class JobStatus(str, Enum):
@@ -35,6 +36,7 @@ class JobStatus(str, Enum):
     ANALYZING = "analyzing"
     GENERATING_AUDIO = "generating_audio"
     STITCHING = "stitching"
+    REVIEW = "review"            # paused: the creator is checking the script
     COMPLETE = "complete"
     FAILED = "failed"
 

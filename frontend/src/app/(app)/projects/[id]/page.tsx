@@ -9,8 +9,8 @@ import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Button, LinkButton, Panel, Skeleton, StatusBadge } from '@/components/ui';
 import { RenameField } from '@/components/rename';
-import { ComparePlayer, CulturalNotes, DownloadRow, JobProgress, MakeRow, Script, YouTubeDetails } from '@/components/project-parts';
-import { deleteProject, errorMessage, makeWhatsAppCopy, renameProject, retryProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
+import { ComparePlayer, CulturalNotes, DownloadRow, JobProgress, MakeRow, Script, ScriptReview, YouTubeDetails } from '@/components/project-parts';
+import { approveScript, deleteProject, errorMessage, makeWhatsAppCopy, renameProject, retryProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
 import { cn, fileName, formatSize, formatWhen } from '@/lib/format';
 import { languageName } from '@/lib/languages';
 import { downloadSrt } from '@/lib/srt-utils';
@@ -43,7 +43,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
 
     useEffect(() => { void load(); }, [load]);
 
-    const running = job != null && job.status !== 'complete' && job.status !== 'failed';
+    const running = job != null && !['complete', 'failed', 'review'].includes(job.status);
     useEffect(() => {
         if (!running) return;
         const timer = setInterval(load, 3000);
@@ -68,6 +68,16 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
             toast.error(errorMessage(err, 'Could not start the WhatsApp copy.'));
         } finally {
             setWaRequesting(false);
+        }
+    };
+
+    const approve = async (lines: { index: number; translated_text: string }[]) => {
+        try {
+            await approveScript(id, lines, getToken);
+            toast.success('Generating the voice');
+            await load();
+        } catch (err) {
+            toast.error(errorMessage(err, 'Could not start the voice.'));
         }
     };
 
@@ -183,6 +193,10 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
                 <div className="max-w-2xl">
                     <JobProgress status={job.status} progress={job.progress} message={job.message} />
                 </div>
+            )}
+
+            {job.status === 'review' && job.review && (
+                <ScriptReview segments={job.review.segments} rtl={job.target_language === 'urdu'} onApprove={approve} />
             )}
 
             {job.status === 'failed' && (
