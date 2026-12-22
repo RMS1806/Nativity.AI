@@ -177,3 +177,34 @@ def test_cors_headers_on_unhandled_errors(client, monkeypatch):
     r = c.get("/api/video/history", headers={"Origin": "http://localhost:3000"})
     assert r.status_code == 500
     assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+def test_rename_project(client, fake_db):
+    fake_db.create_job("a1", "user_a", own_key("raw-export-final-v3.mp4"), "hindi")
+    fake_db.create_job("b1", "user_b", "uploads/user_b/x/z.mp4", "hindi")
+
+    r = client.patch("/api/video/a1", json={"name": "  Kanda poha   recipe  "})
+    assert r.status_code == 200 and r.json()["title"] == "Kanda poha recipe"   # whitespace tidied
+    assert client.get("/api/video/job/a1").json()["title"] == "Kanda poha recipe"
+    history = client.get("/api/video/history").json()["videos"]
+    assert history[0]["title"] == "Kanda poha recipe"
+    # the stored file is untouched, so downloads and processing keep working
+    assert fake_db.videos["a1"]["input_file"] == own_key("raw-export-final-v3.mp4")
+
+    assert client.patch("/api/video/a1", json={"name": "x" * 500}).status_code == 422
+    assert len(client.patch("/api/video/a1", json={"name": "y" * 150}).json()["title"]) == 120
+
+    # an empty name goes back to the file name
+    assert client.patch("/api/video/a1", json={"name": ""}).json()["title"] is None
+
+    # someone else's project
+    assert client.patch("/api/video/b1", json={"name": "mine now"}).status_code == 404
+    assert fake_db.videos["b1"]["display_name"] is None
+
+
+def test_rename_beats_short_title(client, fake_db):
+    fake_db.create_short("s1", "src", "user_a", "clip", 0, 5, "shorts/src/s1.mp4")
+    fake_db.create_job("loc", "user_a", "shorts/src/s1.mp4", "hindi")
+    assert client.get("/api/video/job/loc").json()["title"] == "clip (Short)"
+    client.patch("/api/video/loc", json={"name": "Hindi teaser"})
+    assert client.get("/api/video/job/loc").json()["title"] == "Hindi teaser"

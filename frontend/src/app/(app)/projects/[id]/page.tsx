@@ -8,6 +8,7 @@ import { ArrowLeft, Scissors, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Button, LinkButton, Panel, Skeleton, StatusBadge } from '@/components/ui';
+import { RenameField } from '@/components/rename';
 import { ComparePlayer, CulturalNotes, DownloadRow, JobProgress, Script, YouTubeDetails } from '@/components/project-parts';
 import { deleteProject, errorMessage, generateMetadata, generateShorts, getJob } from '@/lib/api';
 import { cn, fileName, formatSize, formatWhen } from '@/lib/format';
@@ -31,6 +32,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [deleting, setDeleting] = useState(false);
     const [cutting, setCutting] = useState(false);
+    const [renaming, setRenaming] = useState(false);
 
     const load = useCallback(() => getJob(id, getToken).then(
         (j) => { setJob(j); setLoadError(null); },
@@ -116,7 +118,17 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
 
             <div className="mt-4 mb-8 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                 <div className="min-w-0">
-                    <h1 className="truncate text-[26px] font-semibold leading-tight tracking-[-0.025em]">{name}</h1>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                        {!renaming && <h1 className="truncate text-[26px] font-semibold leading-tight tracking-[-0.025em]">{name}</h1>}
+                        <RenameField
+                            jobId={job.job_id}
+                            name={name}
+                            editing={renaming}
+                            onEditingChange={setRenaming}
+                            inputClassName="h-11 text-[20px] font-semibold"
+                            onRenamed={(title) => setJob((j) => j && { ...j, title })}
+                        />
+                    </div>
                     <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-3">
                         <StatusBadge status={job.status} />
                         <span>{lang}</span><span aria-hidden>·</span>

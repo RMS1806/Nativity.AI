@@ -117,7 +117,7 @@ class FakeDB:
             job_type=job_type, status="pending", progress=0, message=message, error_message=None,
             output_url=None, output_s3_key=None, whatsapp_url=None, subtitle_s3_key=None,
             dub_audio_s3_key=None, file_size_mb=None, segments_count=None, words_localized=None,
-            cultural_report=None, cultural_analysis=None, draft_segments=None,
+            cultural_report=None, cultural_analysis=None, draft_segments=None, display_name=None,
             created_at=_now(), updated_at=_now(),
         )
 
@@ -160,6 +160,13 @@ class FakeDB:
         rows = [r for r in self.videos.values()
                 if r["user_id"] == user_id and (r["job_type"] or "localization") in ("localization", "audio_dub")]
         return copy.deepcopy(sorted(rows, key=lambda r: r["created_at"], reverse=True)[:limit])
+
+    def rename_job(self, user_id, job_id, display_name):
+        row = self.videos.get(job_id)
+        if not row or row["user_id"] != user_id:
+            return False
+        row["display_name"] = display_name
+        return True
 
     def delete_job(self, user_id, job_id):
         row = self.videos.get(job_id)

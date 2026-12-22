@@ -4,7 +4,7 @@ Video localization API: uploads, starting jobs, polling, history, deletion.
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from config import LANGUAGES
 from dependencies import get_current_user_id
@@ -20,6 +20,14 @@ router = APIRouter(prefix="/api/video", tags=["Video Localization"])
 
 class MetadataRequest(BaseModel):
     job_id: str
+
+
+class RenameRequest(BaseModel):
+    # An empty name resets the project to its file name.
+    name: str = Field(default="", max_length=200)
+
+
+MAX_NAME_LENGTH = 120
 
 
 def assert_file_key_owned(file_key: str, user_id: str) -> None:
@@ -80,11 +88,16 @@ def display_names(user_id: str, input_files: list) -> dict:
     return {key: f"{title} (Short)" for key, title in titles.items()}
 
 
+def project_title(row: dict, names: dict):
+    """The user's own name first, then a Short's title; None means 'show the file name'."""
+    return row.get("display_name") or names.get(row.get("input_file"))
+
+
 @router.get("/job/{job_id}")
 def get_job_status(job_id: str, user_id: str = Depends(get_current_user_id)):
     row = get_owned_job(job_id, user_id)
     response = job_service.job_response(row)
-    response["title"] = display_names(user_id, [row.get("input_file")]).get(row.get("input_file"))
+    response["title"] = project_title(row, display_names(user_id, [row.get("input_file")]))
     return response
 
 
@@ -132,7 +145,7 @@ def get_user_history(limit: int = 50, user_id: str = Depends(get_current_user_id
             "job_type": row.get("job_type") or "localization",
             "target_language": row.get("target_language"),
             "input_file": row.get("input_file") or "",
-            "title": names.get(row.get("input_file")),
+            "title": project_title(row, names),
             "status": row.get("status"),
             "message": row.get("message"),
             "error_message": row.get("error_message"),
@@ -153,6 +166,16 @@ def get_user_history(limit: int = 50, user_id: str = Depends(get_current_user_id
         "words_localized": sum(v["words_localized"] or 0 for v in videos if v["status"] == "complete"),
     }
     return {"success": True, "videos": videos, "count": len(videos), "stats": stats}
+
+
+@router.patch("/{job_id}")
+def rename_project(job_id: str, request: RenameRequest, user_id: str = Depends(get_current_user_id)):
+    """Rename a project. Only the shown name changes; files and links stay the same."""
+    get_owned_job(job_id, user_id)
+    name = " ".join(request.name.split())[:MAX_NAME_LENGTH] or None
+    db_service.rename_job(user_id, job_id, name)
+    row = db_service.get_job(job_id) or {}
+    return {"job_id": job_id, "title": project_title(row, display_names(user_id, [row.get("input_file")]))}
 
 
 @router.delete("/{job_id}")

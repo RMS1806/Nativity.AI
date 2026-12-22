@@ -239,12 +239,12 @@ function Shorts() {
 
     useEffect(() => {
         if (!sourceId) return;
-        getJob(sourceId, getToken).then((job) => setSourceName({ id: sourceId, name: fileName(job.input_file) }), () => { });
+        getJob(sourceId, getToken).then((job) => setSourceName({ id: sourceId, name: job.title || fileName(job.input_file) }), () => { });
     }, [sourceId, getToken]);
 
     if (sourceId) {
         const source = sources?.find((s) => s.source_job_id === sourceId);
-        const name = sourceName?.id === sourceId ? sourceName.name : source?.input_file ? fileName(source.input_file) : 'Shorts';
+        const name = sourceName?.id === sourceId ? sourceName.name : source ? (source.display_name || fileName(source.input_file)) : 'Shorts';
         return <SourceClips key={sourceId} sourceId={sourceId} waiting={params.get('new') === '1'} sourceName={name} />;
     }
 
@@ -287,7 +287,7 @@ function Shorts() {
                                 </span>
                                 <div className="min-w-0 flex-1">
                                     <Link href={`/shorts?source=${s.source_job_id}`} className="block truncate text-sm font-medium after:absolute after:inset-0 after:content-['']">
-                                        {fileName(s.input_file)}
+                                        {s.display_name || fileName(s.input_file)}
                                     </Link>
                                     <div className={cn('mt-0.5 truncate text-[13px] text-ink-3 tabular')}>
                                         {s.shorts_count} {Number(s.shorts_count) === 1 ? 'Short' : 'Shorts'}

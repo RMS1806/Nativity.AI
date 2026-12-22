@@ -93,6 +93,11 @@ export async function getJob(jobId: string, getToken: TokenGetter): Promise<Loca
     return getJobStatus(jobId, (await getToken()) ?? '');
 }
 
+export async function renameProject(jobId: string, name: string, getToken: TokenGetter): Promise<{ title: string | null }> {
+    const { data } = await api.patch<{ title: string | null }>(`/api/video/${jobId}`, { name }, { headers: await bearer(getToken) });
+    return data;
+}
+
 export async function deleteProject(jobId: string, getToken: TokenGetter): Promise<void> {
     await api.delete(`/api/video/${jobId}`, { headers: await bearer(getToken) });
 }

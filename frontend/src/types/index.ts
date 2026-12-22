@@ -107,6 +107,7 @@ export interface HistoryResponse {
 export interface ShortsSource {
     source_job_id: string;
     input_file: string | null;
+    display_name?: string | null;
     target_language: string | null;
     shorts_count: number;
     last_created_at: string;
