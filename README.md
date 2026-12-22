@@ -26,6 +26,11 @@ backend/                FastAPI API (deployed on Render from the root Dockerfile
   scripts/schema.sql    database schema (apply with scripts/setup_postgres.py)
   tests/                pytest suite
 frontend/               Next.js 16 + Clerk (deployed on Vercel)
+  src/app/page.tsx      landing page (public)
+  src/app/(app)/        signed-in app: /new, /projects, /projects/[id], /shorts
+  src/components/       UI kit, app shell, project page parts
+  src/lib/api.ts        every API call
+DESIGN.md               design tokens and component rules
 ```
 
 ## Run locally

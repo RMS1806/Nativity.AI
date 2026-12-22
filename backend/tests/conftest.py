@@ -180,6 +180,10 @@ class FakeDB:
         return [{"source_job_id": i, "shorts_count": sum(1 for s in self.shorts.values() if s["source_job_id"] == i)}
                 for i in ids]
 
+    def short_titles(self, user_id, s3_keys):
+        return {s["s3_key"]: s["title"] for s in self.shorts.values()
+                if s["user_id"] == user_id and s["s3_key"] in s3_keys}
+
     def user_owns_short_key(self, s3_key, user_id):
         return any(s["s3_key"] == s3_key and s["user_id"] == user_id for s in self.shorts.values())
 

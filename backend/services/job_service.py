@@ -119,6 +119,8 @@ class JobService:
             "target_language": row.get("target_language") or "",
             "job_type": row.get("job_type") or "localization",
             "error": row.get("error_message"),
+            "created_at": row.get("created_at"),
+            "input_url": self.storage.download_url(row.get("input_file")),
         }
         if response["status"] == JobStatus.COMPLETE.value:
             response["results"] = self.results(row)

@@ -1,5 +1,8 @@
 import axios, { AxiosError } from 'axios';
-import { Language, LocalizationJob, LocalizationResponse, UploadResponse } from '@/types';
+import type {
+    CulturalInsight, CulturalReport, HistoryResponse, Language, LocalizationJob,
+    LocalizationResponse, Segment, ShortClip, ShortsSource, UploadResponse, YouTubeMetadata,
+} from '@/types';
 
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
 
@@ -71,6 +74,58 @@ export async function getJobStatus(jobId: string, token: string): Promise<Locali
 export async function getLanguages(): Promise<Language[]> {
     const { data } = await api.get<{ languages: Language[] }>('/api/video/languages');
     return data.languages;
+}
+
+export type TokenGetter = () => Promise<string | null>;
+
+async function bearer(getToken: TokenGetter) {
+    const token = await getToken();
+    if (!token) throw new Error('Please sign in again.');
+    return authHeaders(token);
+}
+
+export async function getHistory(getToken: TokenGetter): Promise<HistoryResponse> {
+    const { data } = await api.get<HistoryResponse>('/api/video/history', { headers: await bearer(getToken) });
+    return data;
+}
+
+export async function getJob(jobId: string, getToken: TokenGetter): Promise<LocalizationJob> {
+    return getJobStatus(jobId, (await getToken()) ?? '');
+}
+
+export async function deleteProject(jobId: string, getToken: TokenGetter): Promise<void> {
+    await api.delete(`/api/video/${jobId}`, { headers: await bearer(getToken) });
+}
+
+export async function getAnalysis(jobId: string, getToken: TokenGetter) {
+    const { data } = await api.get<{ segments: Segment[]; cultural_analysis: CulturalInsight[]; cultural_report: CulturalReport }>(
+        `/api/video/job/${jobId}/analysis`, { headers: await bearer(getToken) },
+    );
+    return data;
+}
+
+export async function generateMetadata(jobId: string, getToken: TokenGetter): Promise<YouTubeMetadata> {
+    const { data } = await api.post<YouTubeMetadata>('/api/video/metadata', { job_id: jobId }, { headers: await bearer(getToken) });
+    return data;
+}
+
+export async function generateShorts(sourceJobId: string, getToken: TokenGetter, targetCount = 5) {
+    await api.post('/api/shorts/generate', { source_job_id: sourceJobId, target_count: targetCount },
+        { headers: await bearer(getToken) });
+}
+
+export async function getShortsSources(getToken: TokenGetter): Promise<ShortsSource[]> {
+    const { data } = await api.get<{ sources: ShortsSource[] }>('/api/shorts/sources', { headers: await bearer(getToken) });
+    return data.sources;
+}
+
+export async function getShorts(sourceJobId: string, getToken: TokenGetter): Promise<ShortClip[]> {
+    const { data } = await api.get<{ shorts: ShortClip[] }>(`/api/shorts/source/${sourceJobId}`, { headers: await bearer(getToken) });
+    return data.shorts;
+}
+
+export async function deleteShort(shortId: string, getToken: TokenGetter): Promise<void> {
+    await api.delete(`/api/shorts/${shortId}`, { headers: await bearer(getToken) });
 }
 
 export async function startShortsFromUpload(fileKey: string, token: string, targetCount = 5) {

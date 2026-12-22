@@ -1,67 +1,73 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { ClerkProvider } from "@clerk/nextjs";
-import { Inter, Space_Grotesk, Space_Mono } from "next/font/google";
+import {
+  Geist,
+  Geist_Mono,
+  Noto_Sans_Bengali,
+  Noto_Sans_Devanagari,
+  Noto_Sans_Tamil,
+  Noto_Sans_Telugu,
+} from "next/font/google";
+import { Toaster } from "sonner";
 import "./globals.css";
 
-const inter = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-});
+const geist = Geist({ subsets: ["latin"], variable: "--font-geist" });
+const geistMono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" });
 
-const spaceGrotesk = Space_Grotesk({
-  variable: "--font-space-grotesk",
-  subsets: ["latin"],
-});
-
-const spaceMono = Space_Mono({
-  variable: "--font-space-mono",
-  subsets: ["latin"],
-  weight: ["400", "700"],
-});
+// Indic scripts: only downloaded when a page actually shows those characters.
+const deva = Noto_Sans_Devanagari({ subsets: ["devanagari"], variable: "--font-indic-deva", preload: false });
+const taml = Noto_Sans_Tamil({ subsets: ["tamil"], variable: "--font-indic-taml", preload: false });
+const beng = Noto_Sans_Bengali({ subsets: ["bengali"], variable: "--font-indic-beng", preload: false });
+const telu = Noto_Sans_Telugu({ subsets: ["telugu"], variable: "--font-indic-telu", preload: false });
 
 export const metadata: Metadata = {
-  title: "Nativity.ai - Hyper-localizing the Internet for Bharat",
-  description: "Transform English videos into culturally-adapted Hindi, Tamil, Bengali & more using AI. Powered by Google Gemini and AWS.",
-  keywords: ["video localization", "dubbing", "AI", "India", "hindi", "tamil", "bengali", "gemini"],
+  title: {
+    default: "Nativity.ai: AI dubbing for Indian creators",
+    template: "%s · Nativity.ai",
+  },
+  description:
+    "Dub your videos into Hindi, Tamil, Bengali, Telugu and Marathi. Idioms adapted, every line timed to the speaker, with YouTube audio tracks, subtitles and Shorts.",
   openGraph: {
-    title: "Nativity.ai",
-    description: "Hyper-localizing the Internet for Bharat, one video at a time.",
+    title: "Nativity.ai: AI dubbing for Indian creators",
+    description:
+      "Dub your videos into Hindi, Tamil, Bengali, Telugu and Marathi, timed to the speaker.",
     type: "website",
   },
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
-  return (
-    <ClerkProvider>
-      <html lang="en" className="light">
-        <head>
-          <link rel="icon" href="/favicon.ico" />
-          <meta name="theme-color" content="#fff8f1" />
-        </head>
-        <body
-          className={`${inter.variable} ${spaceGrotesk.variable} ${spaceMono.variable} antialiased min-h-screen selection:bg-[#ba061b]/20 selection:text-[#ba061b]`}
-          style={{ backgroundColor: '#fff8f1', color: '#1e1b17' }}
-        >
-          {/* Neo Brutalism dot grid background */}
-          <div
-            className="fixed inset-0 pointer-events-none"
-            style={{
-              zIndex: 0,
-              backgroundImage: 'radial-gradient(#1A1A1A 1px, transparent 1px)',
-              backgroundSize: '24px 24px',
-              opacity: 0.06,
-            }}
-            aria-hidden="true"
-          />
+export const viewport: Viewport = {
+  themeColor: "#fbfbfc",
+};
 
-          {/* Content */}
-          <div className="relative" style={{ zIndex: 1 }}>
-            {children}
-          </div>
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  return (
+    <ClerkProvider
+      appearance={{
+        variables: {
+          colorPrimary: "#111114",
+          colorText: "#111114",
+          colorTextSecondary: "#6b6b76",
+          borderRadius: "8px",
+          fontFamily: "var(--font-geist), system-ui, sans-serif",
+        },
+      }}
+    >
+      <html
+        lang="en"
+        className={`${geist.variable} ${geistMono.variable} ${deva.variable} ${taml.variable} ${beng.variable} ${telu.variable}`}
+      >
+        <body className="min-h-dvh">
+          {children}
+          <Toaster
+            position="bottom-right"
+            toastOptions={{
+              style: {
+                fontFamily: "var(--font-geist), system-ui, sans-serif",
+                borderRadius: "10px",
+                border: "1px solid #e7e7eb",
+              },
+            }}
+          />
         </body>
       </html>
     </ClerkProvider>

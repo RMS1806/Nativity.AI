@@ -185,6 +185,17 @@ class DBService:
         )
         return [dict(r) for r in rows or []]
 
+    def short_titles(self, user_id: str, s3_keys: List[str]) -> Dict[str, str]:
+        """Titles of the user's Shorts by storage key (to name dubs made from a Short)."""
+        if not s3_keys:
+            return {}
+        rows, _ = self._execute(
+            "SELECT s3_key, title FROM shorts WHERE user_id = %s AND s3_key = ANY(%s)",
+            (user_id, list(s3_keys)),
+            fetch="all",
+        )
+        return {r["s3_key"]: r["title"] for r in rows or [] if r.get("title")}
+
     def user_owns_short_key(self, s3_key: str, user_id: str) -> bool:
         row, _ = self._execute(
             "SELECT 1 AS ok FROM shorts WHERE s3_key = %s AND user_id = %s", (s3_key, user_id), fetch="one",

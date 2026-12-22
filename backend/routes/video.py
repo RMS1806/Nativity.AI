@@ -73,9 +73,19 @@ def start_audio_localization(request: LocalizationRequest, background: Backgroun
     return _start(request, user_id, background, "audio_dub", run_audio_localization)
 
 
+def display_names(user_id: str, input_files: list) -> dict:
+    """Readable names for dubs made from a Short: '<short title> (Short)'."""
+    short_keys = [k for k in input_files if k and k.startswith("shorts/")]
+    titles = db_service.short_titles(user_id, short_keys) if short_keys else {}
+    return {key: f"{title} (Short)" for key, title in titles.items()}
+
+
 @router.get("/job/{job_id}")
 def get_job_status(job_id: str, user_id: str = Depends(get_current_user_id)):
-    return job_service.job_response(get_owned_job(job_id, user_id))
+    row = get_owned_job(job_id, user_id)
+    response = job_service.job_response(row)
+    response["title"] = display_names(user_id, [row.get("input_file")]).get(row.get("input_file"))
+    return response
 
 
 @router.get("/job/{job_id}/analysis")
@@ -113,6 +123,7 @@ def get_supported_languages():
 def get_user_history(limit: int = 50, user_id: str = Depends(get_current_user_id)):
     """The user's jobs with fresh download URLs, plus dashboard stats."""
     rows = db_service.get_user_history(user_id, limit=min(max(limit, 1), 200))
+    names = display_names(user_id, [r.get("input_file") for r in rows])
     videos = []
     for row in rows:
         results = job_service.results(row) if row.get("status") == "complete" else {}
@@ -121,6 +132,7 @@ def get_user_history(limit: int = 50, user_id: str = Depends(get_current_user_id
             "job_type": row.get("job_type") or "localization",
             "target_language": row.get("target_language"),
             "input_file": row.get("input_file") or "",
+            "title": names.get(row.get("input_file")),
             "status": row.get("status"),
             "message": row.get("message"),
             "error_message": row.get("error_message"),

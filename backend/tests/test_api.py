@@ -83,6 +83,7 @@ def test_job_status_is_private(client, fake_db):
     assert client.get("/api/video/job/theirs/analysis").status_code == 404
     mine = client.get("/api/video/job/mine").json()
     assert mine["status"] == "pending" and "results" not in mine
+    assert mine["input_url"] == f"https://cdn.test/{own_key()}"
 
 
 def test_completed_job_has_results(client, fake_db):
@@ -149,8 +150,11 @@ def test_shorts_flow(client, fake_db, fake_storage):
     fake_db.create_short("s1", "src", "user_a", "clip", 0, 5, "shorts/src/s1.mp4")
     clips = client.get("/api/shorts/source/src").json()["shorts"]
     assert clips[0]["clip_url"] == "https://cdn.test/shorts/src/s1.mp4"
-    # localizing my own short is allowed
-    assert client.post("/api/video/localize", json={"file_key": "shorts/src/s1.mp4"}).status_code == 200
+    # localizing my own short is allowed, and the dub is named after the Short
+    dub_id = client.post("/api/video/localize", json={"file_key": "shorts/src/s1.mp4"}).json()["job_id"]
+    assert client.get(f"/api/video/job/{dub_id}").json()["title"] == "clip (Short)"
+    named = {v["job_id"]: v["title"] for v in client.get("/api/video/history").json()["videos"]}
+    assert named[dub_id] == "clip (Short)" and named["src"] is None
     assert client.delete("/api/shorts/s1").status_code == 200
     assert "shorts/src/s1.mp4" in fake_storage.deleted
     assert client.delete("/api/shorts/s1").status_code == 404

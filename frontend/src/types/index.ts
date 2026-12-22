@@ -1,8 +1,3 @@
-// Types for Nativity.ai frontend
-import type { CulturalInsight } from '@/components/CulturalReport';
-
-export type AppState = 'IDLE' | 'UPLOADING' | 'PROCESSING' | 'COMPLETED' | 'ERROR';
-
 export type JobStatus =
     | 'pending'
     | 'analyzing'
@@ -11,40 +6,49 @@ export type JobStatus =
     | 'complete'
     | 'failed';
 
+export type JobType = 'localization' | 'audio_dub' | 'raw_upload';
+
 export interface Language {
     code: string;
     name: string;
     native: string;
 }
 
-export interface CulturalAdaptation {
-    has_idiom: boolean;
-    original_idiom?: string;
-    adapted_meaning?: string;
-    adaptation_note?: string;
-}
-
-export interface VideoSegment {
-    id: number;
+export interface Segment {
+    id?: number;
     start_time: string;
     end_time: string;
-    speaker: string;
-    original_text: string;
-    translated_text: string;
-    cultural_adaptation: CulturalAdaptation;
+    speaker?: string;
+    original_text?: string;
+    translated_text?: string;
 }
 
-export interface CulturalSensitivity {
-    timestamp: string;
-    description: string;
-    recommendation: string;
+export interface CulturalInsight {
+    timestamp?: string;
+    type?: string;
+    context?: string;
+    adaptation?: string;
+    reasoning?: string;
 }
 
 export interface CulturalReport {
-    idioms_adapted: number;
-    cultural_sensitivities: CulturalSensitivity[];
-    localization_quality_score: number;
-    notes: string;
+    idioms_adapted?: number;
+    localization_quality_score?: number;
+    notes?: string;
+}
+
+export interface JobResults {
+    output_url?: string | null;
+    whatsapp_url?: string | null;
+    dub_audio_url?: string | null;
+    subtitle_url?: string | null;
+    file_size_mb?: number | null;
+    segments_count?: number | null;
+    words_localized?: number | null;
+    is_audio_only?: boolean;
+    cultural_report?: CulturalReport;
+    cultural_analysis?: CulturalInsight[];
+    segments?: Segment[];
 }
 
 export interface LocalizationJob {
@@ -53,23 +57,19 @@ export interface LocalizationJob {
     progress: number;
     message: string;
     input_file: string;
+    title?: string | null;
     target_language: string;
-    job_type?: string;
+    job_type?: JobType;
     error?: string | null;
-    results?: {
-        output_url?: string | null;
-        whatsapp_url?: string | null;
-        dub_audio_url?: string | null;
-        subtitle_url?: string | null;
-        file_size_mb?: number | null;
-        is_audio_only?: boolean;
-        cultural_report?: CulturalReport;
-        analysis?: {
-            segments: VideoSegment[];
-            cultural_report: CulturalReport;
-            cultural_analysis?: CulturalInsight[];
-        };
-    };
+    created_at?: string;
+    input_url?: string | null;
+    results?: JobResults;
+}
+
+export interface LocalizationResponse {
+    job_id: string;
+    status: string;
+    message: string;
 }
 
 export interface UploadResponse {
@@ -78,8 +78,54 @@ export interface UploadResponse {
     expires_in: number;
 }
 
-export interface LocalizationResponse {
+export interface Project {
     job_id: string;
-    status: string;
-    message: string;
+    job_type: JobType;
+    target_language: string;
+    input_file: string;
+    title?: string | null;
+    status: JobStatus;
+    message?: string | null;
+    error_message?: string | null;
+    created_at: string;
+    input_url?: string | null;
+    output_url?: string | null;
+    dub_audio_url?: string | null;
+    subtitle_url?: string | null;
+    whatsapp_url?: string | null;
+    file_size_mb?: number | null;
+    segments_count?: number | null;
+    words_localized?: number | null;
+}
+
+export interface HistoryResponse {
+    videos: Project[];
+    count: number;
+    stats: { total_projects: number; languages_used: number; words_localized: number };
+}
+
+export interface ShortsSource {
+    source_job_id: string;
+    input_file: string | null;
+    target_language: string | null;
+    shorts_count: number;
+    last_created_at: string;
+}
+
+export interface ShortClip {
+    short_id: string;
+    source_job_id: string;
+    title: string;
+    start_time_s: number | string;
+    end_time_s: number | string;
+    s3_key: string;
+    clip_url?: string | null;
+    description?: string | null;
+    created_at: string;
+}
+
+export interface YouTubeMetadata {
+    title: string;
+    description: string;
+    tags?: string[];
 }
