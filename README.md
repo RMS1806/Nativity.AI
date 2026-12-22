@@ -35,7 +35,7 @@ DESIGN.md               design tokens and component rules
 
 ## Run locally
 
-Backend (needs Python 3.10+ and FFmpeg on PATH):
+Backend (needs Python 3.11+ and FFmpeg on PATH):
 
 ```powershell
 cd backend

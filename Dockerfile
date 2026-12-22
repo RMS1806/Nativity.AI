@@ -1,5 +1,5 @@
 # Nativity.ai API image for Render (the frontend is deployed on Vercel).
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
