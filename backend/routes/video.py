@@ -8,18 +8,29 @@ from pydantic import BaseModel, Field
 
 from config import LANGUAGES
 from dependencies import get_current_user_id
-from models import LocalizationRequest, VideoUploadRequest, VideoUploadResponse
+from models import JobStatus, LocalizationRequest, ReanalyzeRequest, VideoUploadRequest, VideoUploadResponse
 from services.db_service import db_service
 from services.gemini_service import gemini_service
 from services.job_service import job_service
 from services.s3_service import s3_service, safe_filename
-from tasks import run_audio_localization, run_localization
+import tasks
+from services.job_service import loads_json
+from tasks import run_after_review, run_audio_localization, run_localization
 
 router = APIRouter(prefix="/api/video", tags=["Video Localization"])
 
 
 class MetadataRequest(BaseModel):
     job_id: str
+
+
+class ScriptLine(BaseModel):
+    index: int = Field(ge=0)
+    translated_text: str = Field(max_length=2000)
+
+
+class ApproveRequest(BaseModel):
+    lines: list[ScriptLine] = Field(default_factory=list, description="Edited lines only")
 
 
 class RenameRequest(BaseModel):
@@ -60,17 +71,26 @@ def get_upload_url(request: VideoUploadRequest, user_id: str = Depends(get_curre
 
 def _start(request: LocalizationRequest, user_id: str, background: BackgroundTasks,
            job_type: str, runner) -> dict:
+    """One job per target language, all from the same upload; they run one after another."""
     assert_file_key_owned(request.file_key, user_id)
-    language = request.target_language.value
-    job_id = job_service.create_job(user_id, request.file_key, language, job_type)
-    background.add_task(runner, job_id, user_id, request.file_key, language)
-    return {"job_id": job_id, "status": "pending", "message": "Job started. Poll /api/video/job/{job_id}."}
+    languages = list(dict.fromkeys(l.value for l in (request.target_languages or [request.target_language])))
+    job_ids = []
+    for language in languages:
+        job_id = job_service.create_job(user_id, request.file_key, language, job_type)
+        if request.review or request.source_language:
+            background.add_task(runner, job_id, user_id, request.file_key, language,
+                                request.review, request.source_language)
+        else:
+            background.add_task(runner, job_id, user_id, request.file_key, language)
+        job_ids.append(job_id)
+    return {"job_id": job_ids[0], "job_ids": job_ids, "status": "pending",
+            "message": "Job started. Poll /api/video/job/{job_id}."}
 
 
 @router.post("/localize")
 def start_localization(request: LocalizationRequest, background: BackgroundTasks,
                        user_id: str = Depends(get_current_user_id)):
-    """Full pipeline: dubbed video, WhatsApp copy, dub audio track and subtitles."""
+    """Full pipeline: dubbed video, dub audio track and subtitles."""
     return _start(request, user_id, background, "localization", run_localization)
 
 
@@ -98,7 +118,85 @@ def get_job_status(job_id: str, user_id: str = Depends(get_current_user_id)):
     row = get_owned_job(job_id, user_id)
     response = job_service.job_response(row)
     response["title"] = project_title(row, display_names(user_id, [row.get("input_file")]))
+    if "results" in response:
+        response["results"]["whatsapp_status"] = tasks.whatsapp_status(job_id)
     return response
+
+
+@router.post("/{job_id}/approve")
+def approve_script(job_id: str, request: ApproveRequest, background: BackgroundTasks,
+                   user_id: str = Depends(get_current_user_id)):
+    """The creator has checked the script: apply their edits and voice it."""
+    row = get_owned_job(job_id, user_id)
+    if row.get("status") != "review":
+        raise HTTPException(status_code=400, detail="This script is not waiting for review.")
+    segments = loads_json(row.get("draft_segments"), [])
+    for line in request.lines:
+        if line.index < len(segments):
+            segments[line.index]["translated_text"] = " ".join(line.translated_text.split())
+    if not any((s.get("translated_text") or "").strip() for s in segments):
+        raise HTTPException(status_code=400, detail="The script is empty. Keep at least one line.")
+    db_service.approve_script(job_id, segments)
+    background.add_task(run_after_review, job_id, user_id)
+    return {"job_id": job_id, "status": "pending"}
+
+
+@router.post("/{job_id}/reanalyze")
+def reanalyze(job_id: str, request: ReanalyzeRequest, background: BackgroundTasks,
+              user_id: str = Depends(get_current_user_id)):
+    """
+    The creator says the video is in another language than Gemini heard:
+    listen again with that language. Pauses again only if they asked to
+    review the script.
+    """
+    row = get_owned_job(job_id, user_id)
+    if row.get("status") != "review":
+        raise HTTPException(status_code=400, detail="This dub is not waiting for you.")
+    report = loads_json(row.get("cultural_report"), {})
+    review = bool(report.get("review_requested"))
+    language = row.get("target_language") or "hindi"
+    runner = run_audio_localization if row.get("job_type") == "audio_dub" else run_localization
+    job_service.update(job_id, JobStatus.PENDING, 5, f"Listening again in {request.source_language.title()}...")
+    background.add_task(runner, job_id, user_id, row["input_file"], language, review, request.source_language)
+    return {"job_id": job_id, "status": "pending"}
+
+
+@router.post("/{job_id}/retry")
+def retry_job(job_id: str, background: BackgroundTasks, user_id: str = Depends(get_current_user_id)):
+    """
+    Start a failed dub again from the same upload: no new upload needed. The
+    new job keeps the project's name; the failed one is removed (its upload
+    stays, it is the new job's input).
+    """
+    row = get_owned_job(job_id, user_id)
+    if row.get("status") != "failed":
+        raise HTTPException(status_code=400, detail="Only a failed dub can be tried again.")
+    job_type = row.get("job_type") or "localization"
+    runners = {"localization": run_localization, "audio_dub": run_audio_localization}
+    if job_type not in runners:
+        raise HTTPException(status_code=400, detail="This job cannot be tried again.")
+    language = row.get("target_language") or "hindi"
+    new_id = job_service.create_job(user_id, row["input_file"], language, job_type)
+    if row.get("display_name"):
+        db_service.rename_job(user_id, new_id, row["display_name"])
+    db_service.delete_job(user_id, job_id)
+    background.add_task(runners[job_type], new_id, user_id, row["input_file"], language)
+    return {"job_id": new_id, "status": "pending"}
+
+
+@router.post("/{job_id}/whatsapp")
+def make_whatsapp_copy(job_id: str, background: BackgroundTasks, user_id: str = Depends(get_current_user_id)):
+    """Start a 360p copy under WhatsApp's 16 MB limit. Poll the job for whatsapp_url."""
+    row = get_owned_job(job_id, user_id)
+    if row.get("status") != "complete" or row.get("job_type") == "audio_dub" or not row.get("output_s3_key"):
+        raise HTTPException(status_code=400, detail="Only a finished video dub can have a WhatsApp copy.")
+    if row.get("whatsapp_url"):
+        return {"status": "ready", "whatsapp_url": s3_service.download_url(row["whatsapp_url"])}
+    if not tasks.needs_whatsapp_copy(row.get("file_size_mb")):
+        raise HTTPException(status_code=400, detail="This video is already small enough to send on WhatsApp.")
+    if tasks.claim_whatsapp_copy(job_id):
+        background.add_task(tasks.run_whatsapp_copy, job_id, row["output_s3_key"], row.get("target_language") or "dub")
+    return {"status": "processing"}
 
 
 @router.get("/job/{job_id}/analysis")

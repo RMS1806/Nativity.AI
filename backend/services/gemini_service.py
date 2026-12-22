@@ -14,7 +14,7 @@ from typing import List, Optional
 from google import genai
 from google.genai import types
 
-from config import settings, language_display
+from config import settings, language_display, language_style
 
 ATTEMPTS_PER_MODEL = 2
 INITIAL_RETRY_DELAY_SECONDS = 10   # wait 10s before retrying the same model
@@ -48,13 +48,39 @@ def _is_missing_model(err: Exception) -> bool:
     return "404" in text or "not found" in text or "not_found" in text
 
 
+def _drop_trailing_commas(raw: str) -> str:
+    """Remove commas right before a closing } or ] (outside strings): the commonest slip in model JSON."""
+    out, in_string, escaped, i = [], False, False, 0
+    while i < len(raw):
+        ch = raw[i]
+        if in_string:
+            escaped = not escaped and ch == "\\"
+            if ch == '"' and not escaped:
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == ",":
+            j = i + 1
+            while j < len(raw) and raw[j] in " \t\r\n":
+                j += 1
+            if j < len(raw) and raw[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _parse_json(text: str) -> dict:
-    """Parse a JSON response, tolerating a ```json fence around it."""
+    """Parse a JSON response, tolerating a ```json fence around it and trailing commas."""
     raw = (text or "").strip()
     if raw.startswith("```"):
         raw = raw.split("\n", 1)[-1]
         raw = raw[: raw.rfind("```")] if raw.rstrip().endswith("```") else raw
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return json.loads(_drop_trailing_commas(raw))
 
 
 class GeminiService:
@@ -86,9 +112,12 @@ class GeminiService:
         (with a short backoff). A quota error, or a model that doesn't exist
         for this key, moves straight on to the next model, since each model has
         its own quota and load. Any other error (bad request) is raised at once.
-        Raises GeminiError when every model fails or the reply is not JSON.
+        An answer that cannot be read as JSON, even after repairing small
+        slips, is asked for again like an overload (smaller fallback models
+        slip more often). Raises GeminiError when every model fails.
         """
         last_err: Optional[Exception] = None
+        unreadable = False
         for model in self.models:
             for attempt in range(ATTEMPTS_PER_MODEL):
                 try:
@@ -110,13 +139,17 @@ class GeminiService:
                 try:
                     result = _parse_json(response.text)
                 except (json.JSONDecodeError, TypeError) as err:
-                    raise GeminiError(f"Gemini returned invalid JSON: {err}") from err
+                    last_err, unreadable = err, True
+                    print(f"[Gemini] {model} attempt {attempt + 1}/{ATTEMPTS_PER_MODEL} gave unreadable JSON: {err}")
+                    continue
                 if model != self.model:
                     print(f"[Gemini] answered by fallback model {model}")
                 return result
 
         if last_err is not None and _is_quota(last_err):
             raise GeminiError("Gemini's free quota is used up for now. Please try again later.")
+        if unreadable:
+            raise GeminiError("Gemini's answer could not be read, even after asking again. Please try again in a few minutes.")
         raise GeminiError("Gemini is overloaded right now. Please try again in a few minutes.")
 
     def _upload_file(self, path: str, mime_type: Optional[str] = None):
@@ -140,13 +173,21 @@ class GeminiService:
         except Exception as err:  # Files expire after 48h anyway
             print(f"[Gemini] could not delete uploaded file {getattr(uploaded, 'name', '?')}: {err}")
 
-    def _analyze(self, media_part, target_language: str, continuation_context: Optional[str]) -> dict:
-        prompt = build_analysis_prompt(target_language, continuation_context)
+    def _analyze(self, media_part, target_language: str, continuation_context: Optional[str],
+                 source_language: Optional[str] = None) -> dict:
+        prompt = build_analysis_prompt(target_language, continuation_context, source_language)
         result = self._generate_json([media_part, prompt])
         if not isinstance(result, dict):
             raise GeminiError("Gemini returned an unexpected response shape")
         result.setdefault("segments", [])
-        result["source_language"] = "english"
+        if source_language:     # the creator said which language it is
+            result["source_language"], result["source_language_confidence"] = source_language, 1.0
+        else:
+            result["source_language"] = str(result.get("source_language") or "unknown").strip().lower()
+            try:
+                result["source_language_confidence"] = float(result.get("source_language_confidence"))
+            except (TypeError, ValueError):
+                result["source_language_confidence"] = 0.0
         result["target_language"] = target_language
         return result
 
@@ -158,6 +199,7 @@ class GeminiService:
         video_url: Optional[str] = None,
         target_language: str = "hindi",
         continuation_context: Optional[str] = None,
+        source_language: Optional[str] = None,
     ) -> dict:
         """
         Transcribe, translate and culturally adapt a video.
@@ -175,7 +217,7 @@ class GeminiService:
                 media = types.Part.from_uri(file_uri=video_url, mime_type="video/mp4")
             else:
                 uploaded = media = self._upload_file(video_path)
-            return self._analyze(media, target_language, continuation_context)
+            return self._analyze(media, target_language, continuation_context, source_language)
         except GeminiError as err:
             return {"error": str(err)}
         except Exception as err:
@@ -184,7 +226,8 @@ class GeminiService:
             if uploaded is not None:
                 self._delete_file(uploaded)
 
-    def analyze_audio(self, audio_path: str, target_language: str = "hindi") -> dict:
+    def analyze_audio(self, audio_path: str, target_language: str = "hindi",
+                      source_language: Optional[str] = None) -> dict:
         """Same output as analyze_video, from an audio file (no on-screen text)."""
         if not self.is_configured():
             return {"error": "Gemini API not configured. Set GOOGLE_API_KEY."}
@@ -194,7 +237,7 @@ class GeminiService:
         uploaded = None
         try:
             uploaded = self._upload_file(audio_path, mime)
-            return self._analyze(uploaded, target_language, None)
+            return self._analyze(uploaded, target_language, None, source_language)
         except GeminiError as err:
             return {"error": str(err)}
         except Exception as err:
@@ -202,6 +245,47 @@ class GeminiService:
         finally:
             if uploaded is not None:
                 self._delete_file(uploaded)
+
+    def shorten_lines(self, lines: List[dict], target_language: str) -> dict:
+        """
+        Rewrite dub lines that are too long to say in their time.
+        lines: [{"id", "text", "seconds_now", "seconds_max"}].
+        Returns {id: shorter_text} (only lines that came back), or {"error": ...}.
+        """
+        if not self.is_configured():
+            return {"error": "Gemini API not configured. Set GOOGLE_API_KEY."}
+        if not lines:
+            return {}
+        lang = language_display(target_language)
+        style = _style_line(target_language)
+        items = [{"id": l["id"], "text": l["text"],
+                  "seconds_now": round(float(l["seconds_now"]), 1),
+                  "seconds_max": round(float(l["seconds_max"]), 1)} for l in lines]
+        prompt = f"""You are editing a {lang} dub script. Each line below takes "seconds_now" seconds to say at a natural pace, but the video only has "seconds_max" seconds for it.
+
+Rewrite each line in {lang} so it can be said naturally in seconds_max seconds: shorter by roughly the same proportion. Keep the meaning, the tone, names, numbers and technical terms. Drop filler and repetition first. Do not add anything. Do not switch language.
+Write {style}. Shorter everyday words are usually the easiest way to save time.
+
+Lines:
+{json.dumps(items, ensure_ascii=False)}
+
+Respond ONLY with a JSON object: {{"lines": [{{"id": <same id>, "text": "<shorter {lang} line>"}}]}}"""
+        try:
+            data = self._generate_json([prompt])
+        except GeminiError as err:
+            return {"error": str(err)}
+        # Accept ids as numbers or strings, and {"lines": [...]} or a bare list.
+        wanted = {str(l["id"]): l["id"] for l in lines}
+        items = data.get("lines") or data.get("segments") or [] if isinstance(data, dict) else data
+        out = {}
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("id", "")).strip()
+            text = str(item.get("text") or item.get("translated_text") or "").strip()
+            if key in wanted and text:
+                out[wanted[key]] = text
+        return out
 
     def generate_metadata(self, translated_text: str, target_language: str) -> dict:
         """YouTube title, description and tags written in the target language."""
@@ -230,9 +314,10 @@ Respond ONLY with a JSON object with exactly these keys:
         result["language"] = target_language
         return result
 
-    def generate_shorts_suggestions(self, video_url: str, target_count: int = 5, video_duration_s: float = 0) -> dict:
+    def generate_shorts_suggestions(self, video_path: str, target_count: int = 5, video_duration_s: float = 0) -> dict:
         """
-        Pick the best standalone moments for Shorts/Reels.
+        Pick the best standalone moments for Shorts/Reels from a local video
+        (uploaded through the Files API, then deleted).
         Returns {"clips": [{title, start_time_s, end_time_s, description}]} or {"error": ...}.
         """
         if not self.is_configured():
@@ -272,20 +357,38 @@ Return a JSON object with exactly this structure:
 
 Return up to {target_count} clips ordered by engagement potential (best first). If the video is too short for {target_count} non-overlapping clips, return fewer."""
 
+        uploaded = None
         try:
-            video_part = types.Part.from_uri(file_uri=video_url, mime_type="video/mp4")
-            data = self._generate_json([video_part, prompt])
+            uploaded = self._upload_file(video_path)
+            data = self._generate_json([uploaded, prompt])
         except GeminiError as err:
             return {"error": str(err)}
         except Exception as err:
             return {"error": f"Shorts analysis failed: {err}"}
+        finally:
+            if uploaded is not None:
+                self._delete_file(uploaded)
         clips = data.get("clips", []) if isinstance(data, dict) else []
         return {"clips": [c for c in clips if isinstance(c, dict)]}
 
 
-def build_analysis_prompt(target_language: str, continuation_context: Optional[str] = None) -> str:
+def _style_line(target_language: str) -> str:
+    return (f"{language_style(target_language)} Keep the English words {language_display(target_language)} "
+            f"speakers use every day (phone, video, channel, online, office...) written in the "
+            f"{language_display(target_language)} script. No slang and no crude words")
+
+
+def build_analysis_prompt(target_language: str, continuation_context: Optional[str] = None,
+                          source_language: Optional[str] = None) -> str:
     """The transcreation prompt used for both video and audio analysis."""
     lang = language_display(target_language)
+    style = language_style(target_language).rstrip(".")
+    if source_language:
+        source_note = (f"\nThe creator says this media is spoken in {source_language.title()}. "
+                       f"Transcribe it as {source_language.title()}.\n")
+    else:
+        source_note = ("\nFirst identify the language spoken in this media. It can be English, any Indian "
+                       "language, or any other language.\n")
 
     continuation_note = ""
     if continuation_context:
@@ -295,35 +398,28 @@ def build_analysis_prompt(target_language: str, continuation_context: Optional[s
             "Keep translation style, terminology and speaker identity consistent with that context.\n"
         )
 
-    return f'''You are Nativity.ai, an expert localization agent specializing in adapting English content for Indian audiences.
-{continuation_note}
+    return f'''You are Nativity.ai, an expert localization agent who adapts videos for Indian audiences.
+{source_note}{continuation_note}
 Analyze this media comprehensively and provide a JSON response with the following structure:
 
 {{
+  "source_language": "<the language spoken, as a lowercase English name: english, hindi, tamil, spanish...>",
+  "source_language_confidence": <0.0 to 1.0, how sure you are of source_language>,
   "video_metadata": {{
     "duration_seconds": <total duration>,
     "detected_speakers": <number of unique speakers>,
+    "speakers": [{{"id": "<S1, S2, ...>", "gender": "<male|female>"}}],
     "content_type": "<educational|entertainment|promotional|informational>"
   }},
   "segments": [
     {{
       "id": <segment number>,
-      "start_time": "<MM:SS>",
-      "end_time": "<MM:SS>",
-      "speaker": "<speaker identifier>",
-      "original_text": "<exact English speech>",
-      "translated_text": "<{lang} translation>",
-      "cultural_adaptation": {{
-        "has_idiom": <boolean>,
-        "original_idiom": "<if applicable>",
-        "adapted_meaning": "<culturally appropriate version>",
-        "adaptation_note": "<explanation of cultural change>"
-      }},
-      "on_screen_text": {{
-        "detected": <boolean>,
-        "original": "<English text on screen>",
-        "translated": "<translated text>"
-      }}
+      "start_time": <seconds from the start of this media, a number with 2 decimals, e.g. 83.40>,
+      "end_time": <seconds, a number with 2 decimals>,
+      "speaker": "<speaker id from the speakers list, e.g. S1>",
+      "speaker_gender": "<male|female>",
+      "original_text": "<exact words as spoken, in the spoken language and its usual script>",
+      "translated_text": "<{lang} translation>"
     }}
   ],
   "cultural_analysis": [
@@ -357,12 +453,14 @@ Analyze this media comprehensively and provide a JSON response with the followin
 CRITICAL INSTRUCTIONS:
 1. TRANSCREATE, don't just translate - adapt idioms, metaphors, and cultural references for {lang} speakers
 2. Example: "Piece of cake" should become "बाएं हाथ का खेल" (left hand's game) in Hindi, NOT "Cake ka tukda"
-3. Identify ALL text visible on screen (slides, signs, captions)
+2b. LANGUAGE STYLE (very important): write the way a popular creator who speaks {lang} talks on camera to a general audience: friendly, clear, everyday words. Use {style}. Prefer the common word over the formal, literary or textbook one. Keep the English words people use every day in {lang} (phone, video, channel, subscribe, online, office, problem...) instead of inventing rare native words for them, and write them in the {lang} script so the voice pronounces them naturally. No slang, no crude words, no street dialect, no romanized text. Only if the original speaker is clearly formal (a lecture, the news) may the {lang} be formal too.
 4. Note any culturally sensitive imagery or gestures
 5. Preserve technical terms when translation would lose meaning
-6. Timestamps must be accurate: start_time is when the speaker starts the line, end_time when they finish. The dub is placed at these exact times.
+5b. COMPLETE TRANSCRIPT (most important): include EVERY line of speech from the very start to the very end of this media, in order. Never summarize, skip or merge. One segment per sentence or short phrase, normally 2 to 8 seconds; split anything longer than 10 seconds. A talking video has a new segment every few seconds all the way through.
+6. Timestamps must be accurate to a tenth of a second. Give start_time and end_time as decimal seconds from the start of this media (83.40, not "01:23"). start_time is the moment the speaker starts the line, end_time the moment they finish. The dub is placed at these exact times, so do not round to whole seconds.
+6b. SPEAKERS: give each distinct person an id (S1, S2, ...) and keep it for every line they say. Set speaker_gender from how the voice sounds, so the dub uses a matching voice.
 7. IMPORTANT: Populate the "cultural_analysis" array with EVERY cultural adaptation made, explaining the reasoning
-8. LENGTH-MATCH FOR DUBBING: Each segment is dubbed into the window between its start_time and end_time. Keep "translated_text" close to the ORIGINAL spoken duration of that segment: concise, natural phrasing a speaker could comfortably say in that many seconds. Drop filler words and avoid padding. When {lang} would naturally be longer than the English, tighten the wording. It is better to be slightly shorter than to overflow the window.
+8. LENGTH-MATCH FOR DUBBING: Each segment is dubbed into the window between its start_time and end_time. Keep "translated_text" close to the ORIGINAL spoken duration of that segment: concise, natural phrasing a speaker could comfortably say in that many seconds. Drop filler words and avoid padding. When {lang} would naturally be longer than the original, tighten the wording. It is better to be slightly shorter than to overflow the window.
 
 Return ONLY valid JSON, no additional text.'''
 

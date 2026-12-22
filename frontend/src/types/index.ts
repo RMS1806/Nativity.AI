@@ -3,6 +3,7 @@ export type JobStatus =
     | 'analyzing'
     | 'generating_audio'
     | 'stitching'
+    | 'review'
     | 'complete'
     | 'failed';
 
@@ -40,6 +41,8 @@ export interface CulturalReport {
 export interface JobResults {
     output_url?: string | null;
     whatsapp_url?: string | null;
+    /** A WhatsApp copy being made on request, or the last attempt failed. */
+    whatsapp_status?: 'processing' | 'failed' | null;
     dub_audio_url?: string | null;
     subtitle_url?: string | null;
     file_size_mb?: number | null;
@@ -64,10 +67,14 @@ export interface LocalizationJob {
     created_at?: string;
     input_url?: string | null;
     results?: JobResults;
+    /** Present while the job waits for the creator to check the script. */
+    review?: { segments: Segment[]; source_language?: string | null; source_unsure?: boolean };
 }
 
 export interface LocalizationResponse {
     job_id: string;
+    /** One job per target language when several were picked. */
+    job_ids?: string[];
     status: string;
     message: string;
 }
@@ -111,6 +118,18 @@ export interface ShortsSource {
     target_language: string | null;
     shorts_count: number;
     last_created_at: string;
+}
+
+/** Shorts being cut from a video, or a run that failed (until retried or dismissed). */
+export interface ShortsRun {
+    run_id: string;
+    source_job_id: string;
+    source_title: string;
+    status: JobStatus;
+    progress: number;
+    message: string;
+    error?: string | null;
+    created_at: string;
 }
 
 export interface ShortClip {

@@ -65,6 +65,7 @@ const statusLook: Record<JobStatus, { label: string; cls: string; dot: string }>
     analyzing: { label: 'Processing', cls: 'bg-accent-soft text-accent-strong', dot: 'bg-accent animate-pulse' },
     generating_audio: { label: 'Processing', cls: 'bg-accent-soft text-accent-strong', dot: 'bg-accent animate-pulse' },
     stitching: { label: 'Processing', cls: 'bg-accent-soft text-accent-strong', dot: 'bg-accent animate-pulse' },
+    review: { label: 'Check script', cls: 'bg-accent-soft text-accent-strong', dot: 'bg-accent' },
     complete: { label: 'Ready', cls: 'bg-ok-soft text-ok', dot: 'bg-ok' },
     failed: { label: 'Failed', cls: 'bg-bad-soft text-bad', dot: 'bg-bad' },
 };

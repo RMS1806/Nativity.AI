@@ -52,9 +52,11 @@ class JobService:
 
     # ── Writes ───────────────────────────────────────────────────────────────
 
-    def create_job(self, user_id: str, input_file: str, target_language: str, job_type: str = "localization") -> str:
+    def create_job(self, user_id: str, input_file: str, target_language: str, job_type: str = "localization",
+                   source_job_id: Optional[str] = None) -> str:
         job_id = str(uuid.uuid4())
-        self.db.create_job(job_id, user_id, input_file, target_language, job_type, "Job created, waiting to start...")
+        self.db.create_job(job_id, user_id, input_file, target_language, job_type,
+                           "Job created, waiting to start...", source_job_id=source_job_id)
         return job_id
 
     def update(self, job_id: str, status: Optional[JobStatus] = None, progress: Optional[int] = None,
@@ -99,7 +101,8 @@ class JobService:
     def get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
         """The job row, after marking it failed if its pipeline has stopped heartbeating."""
         row = self.db.get_job(job_id)
-        if not row or row.get("status") in [s.value for s in TERMINAL_STATUSES]:
+        waiting = [s.value for s in TERMINAL_STATUSES] + [JobStatus.REVIEW.value]   # nothing is running
+        if not row or row.get("status") in waiting:
             return row
         updated = _parse_time(row.get("updated_at")) or _parse_time(row.get("created_at"))
         if updated and (datetime.now(timezone.utc) - updated).total_seconds() > STALE_AFTER_S:
@@ -124,6 +127,13 @@ class JobService:
         }
         if response["status"] == JobStatus.COMPLETE.value:
             response["results"] = self.results(row)
+        elif response["status"] == JobStatus.REVIEW.value:
+            report = loads_json(row.get("cultural_report"), {})
+            response["review"] = {
+                "segments": loads_json(row.get("draft_segments"), []),
+                "source_language": report.get("source_language"),
+                "source_unsure": bool(report.get("source_unsure")),
+            }
         return response
 
     def results(self, row: Dict[str, Any]) -> Dict[str, Any]:

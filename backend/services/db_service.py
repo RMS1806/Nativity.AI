@@ -56,15 +56,15 @@ class DBService:
     # ── Jobs ─────────────────────────────────────────────────────────────────
 
     def create_job(self, job_id: str, user_id: str, input_file: str, target_language: str,
-                   job_type: str = "localization", message: str = "") -> None:
+                   job_type: str = "localization", message: str = "", source_job_id: Optional[str] = None) -> None:
         now = utc_now()
         self._execute(
             """
             INSERT INTO videos (job_id, user_id, input_file, target_language, job_type,
-                                status, progress, message, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, 'pending', 0, %s, %s, %s)
+                                status, progress, message, short_id, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, 'pending', 0, %s, %s, %s, %s)
             """,
-            (job_id, user_id, input_file, target_language, job_type, message, now, now),
+            (job_id, user_id, input_file, target_language, job_type, message, source_job_id, now, now),
         )
 
     def update_progress(self, job_id: str, status: Optional[str], progress: Optional[int],
@@ -136,6 +136,33 @@ class DBService:
         )
         return [dict(r) for r in rows or []]
 
+    def save_for_review(self, job_id: str, segments: list, cultural_report, cultural_analysis) -> None:
+        """Pause a job after translation: the draft script waits for the creator."""
+        self._execute(
+            """
+            UPDATE videos SET status = 'review', progress = 45,
+                message = 'The script is ready for you to check.',
+                draft_segments = %s, cultural_report = %s, cultural_analysis = %s, updated_at = %s
+            WHERE job_id = %s
+            """,
+            (_json_or_none(segments), _json_or_none(cultural_report), _json_or_none(cultural_analysis),
+             utc_now(), job_id),
+        )
+
+    def approve_script(self, job_id: str, segments: list) -> None:
+        """The creator's checked script; the job continues from voicing."""
+        self._execute(
+            """
+            UPDATE videos SET status = 'pending', progress = 45, message = 'Generating the voice...',
+                approved_segments = %s, updated_at = %s
+            WHERE job_id = %s
+            """,
+            (_json_or_none(segments), utc_now(), job_id),
+        )
+
+    def set_whatsapp_key(self, job_id: str, key: str) -> None:
+        self._execute("UPDATE videos SET whatsapp_url = %s WHERE job_id = %s", (key, job_id))
+
     def rename_job(self, user_id: str, job_id: str, display_name: Optional[str]) -> bool:
         """Set (or clear, with None) the name shown for a job. Only the display name changes."""
         _, rowcount = self._execute(
@@ -172,6 +199,19 @@ class DBService:
         rows, _ = self._execute(
             "SELECT * FROM shorts WHERE source_job_id = %s AND user_id = %s ORDER BY start_time_s ASC",
             (source_job_id, user_id),
+            fetch="all",
+        )
+        return [dict(r) for r in rows or []]
+
+    def get_shorts_runs(self, user_id: str) -> List[Dict[str, Any]]:
+        """The user's Shorts runs that are still going or failed (finished ones show as clips)."""
+        rows, _ = self._execute(
+            """
+            SELECT * FROM videos
+            WHERE user_id = %s AND job_type = 'shorts' AND status <> 'complete'
+            ORDER BY created_at DESC
+            """,
+            (user_id,),
             fetch="all",
         )
         return [dict(r) for r in rows or []]

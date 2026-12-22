@@ -10,6 +10,7 @@ FFmpeg is real: media tests generate their own short clips with lavfi.
 """
 
 import copy
+import json
 import os
 import shutil
 import subprocess
@@ -96,6 +97,10 @@ def mean_volume(path, start, duration):
 
 # ── Fakes ────────────────────────────────────────────────────────────────────
 
+def _dumps(value):
+    return json.dumps(value) if value else None
+
+
 def _now(offset_s=0):
     return (datetime.now(timezone.utc) + timedelta(seconds=offset_s)).isoformat().replace("+00:00", "Z")
 
@@ -111,14 +116,15 @@ class FakeDB:
     def is_configured(self):
         return True
 
-    def create_job(self, job_id, user_id, input_file, target_language, job_type="localization", message=""):
+    def create_job(self, job_id, user_id, input_file, target_language, job_type="localization", message="",
+                   source_job_id=None):
         self.videos[job_id] = dict(
             job_id=job_id, user_id=user_id, input_file=input_file, target_language=target_language,
             job_type=job_type, status="pending", progress=0, message=message, error_message=None,
             output_url=None, output_s3_key=None, whatsapp_url=None, subtitle_s3_key=None,
             dub_audio_s3_key=None, file_size_mb=None, segments_count=None, words_localized=None,
             cultural_report=None, cultural_analysis=None, draft_segments=None, display_name=None,
-            created_at=_now(), updated_at=_now(),
+            short_id=source_job_id, created_at=_now(), updated_at=_now(),
         )
 
     def update_progress(self, job_id, status, progress, message):
@@ -160,6 +166,23 @@ class FakeDB:
         rows = [r for r in self.videos.values()
                 if r["user_id"] == user_id and (r["job_type"] or "localization") in ("localization", "audio_dub")]
         return copy.deepcopy(sorted(rows, key=lambda r: r["created_at"], reverse=True)[:limit])
+
+    def get_shorts_runs(self, user_id):
+        rows = [r for r in self.videos.values()
+                if r["user_id"] == user_id and r["job_type"] == "shorts" and r["status"] != "complete"]
+        return copy.deepcopy(sorted(rows, key=lambda r: r["created_at"], reverse=True))
+
+    def save_for_review(self, job_id, segments, cultural_report, cultural_analysis):
+        self.videos[job_id].update(status="review", progress=45, message="The script is ready for you to check.",
+                                   draft_segments=_dumps(segments), cultural_report=_dumps(cultural_report),
+                                   cultural_analysis=_dumps(cultural_analysis), updated_at=_now())
+
+    def approve_script(self, job_id, segments):
+        self.videos[job_id].update(status="pending", progress=45, message="Generating the voice...",
+                                   approved_segments=_dumps(segments), updated_at=_now())
+
+    def set_whatsapp_key(self, job_id, key):
+        self.videos[job_id]["whatsapp_url"] = key
 
     def rename_job(self, user_id, job_id, display_name):
         row = self.videos.get(job_id)
@@ -298,8 +321,9 @@ def tts_tones(monkeypatch):
     """Replace edge-tts with local tones whose length grows with the text."""
     from services.tts_service import TTSService
 
-    async def fake_synthesize(self, text, voice, file_path):
-        make_tone(file_path, max(0.5, min(len(text) * 0.08, 6.0)))
+    async def fake_synthesize(self, text, voice, file_path, rate=0, pitch="+0Hz"):
+        seconds = max(0.5, min(len(text) * 0.08, 6.0)) / (1 + rate / 100)
+        make_tone(file_path, round(seconds, 2))
 
     monkeypatch.setattr(TTSService, "synthesize", fake_synthesize)
 

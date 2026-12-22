@@ -9,8 +9,8 @@ import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Button, LinkButton, Panel, Skeleton, StatusBadge } from '@/components/ui';
 import { RenameField } from '@/components/rename';
-import { ComparePlayer, CulturalNotes, DownloadRow, JobProgress, Script, YouTubeDetails } from '@/components/project-parts';
-import { deleteProject, errorMessage, renameProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
+import { ComparePlayer, CulturalNotes, DownloadRow, JobProgress, MakeRow, Script, ScriptReview, YouTubeDetails } from '@/components/project-parts';
+import { approveScript, deleteProject, errorMessage, makeWhatsAppCopy, reanalyze, renameProject, retryProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
 import { cn, fileName, formatSize, formatWhen } from '@/lib/format';
 import { languageName } from '@/lib/languages';
 import { downloadSrt } from '@/lib/srt-utils';
@@ -33,6 +33,8 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
     const [deleting, setDeleting] = useState(false);
     const [cutting, setCutting] = useState(false);
     const [renaming, setRenaming] = useState(false);
+    const [waRequesting, setWaRequesting] = useState(false);
+    const [retrying, setRetrying] = useState(false);
 
     const load = useCallback(() => getJob(id, getToken).then(
         (j) => { setJob(j); setLoadError(null); },
@@ -41,12 +43,63 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
 
     useEffect(() => { void load(); }, [load]);
 
-    const running = job != null && job.status !== 'complete' && job.status !== 'failed';
+    const running = job != null && !['complete', 'failed', 'review'].includes(job.status);
     useEffect(() => {
         if (!running) return;
         const timer = setInterval(load, 3000);
         return () => clearInterval(timer);
     }, [running, load]);
+
+    // WhatsApp copies are made on request; poll until the file is ready.
+    const waStatus = job?.results?.whatsapp_status;
+    const waMaking = !job?.results?.whatsapp_url && waStatus === 'processing';
+    useEffect(() => {
+        if (!waMaking) return;
+        const timer = setInterval(load, 4000);
+        return () => clearInterval(timer);
+    }, [waMaking, load]);
+
+    const makeWhatsApp = async () => {
+        setWaRequesting(true);
+        try {
+            await makeWhatsAppCopy(id, getToken);
+            await load();
+        } catch (err) {
+            toast.error(errorMessage(err, 'Could not start the WhatsApp copy.'));
+        } finally {
+            setWaRequesting(false);
+        }
+    };
+
+    const approve = async (lines: { index: number; translated_text: string }[]) => {
+        try {
+            await approveScript(id, lines, getToken);
+            toast.success('Generating the voice');
+            await load();
+        } catch (err) {
+            toast.error(errorMessage(err, 'Could not start the voice.'));
+        }
+    };
+
+    const listenAgain = async (sourceLanguage: string) => {
+        try {
+            await reanalyze(id, sourceLanguage, getToken);
+            await load();
+        } catch (err) {
+            toast.error(errorMessage(err, 'Could not start again.'));
+        }
+    };
+
+    const retry = async () => {
+        setRetrying(true);
+        try {
+            const { job_id } = await retryProject(id, getToken);
+            router.replace(`/projects/${job_id}`);
+        } catch (err) {
+            toast.error(errorMessage(err, 'Could not start the dub again.'));
+            setRetrying(false);
+        }
+    };
 
     const writeMetadata = async () => {
         setMetaLoading(true);
@@ -151,12 +204,18 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
                 </div>
             )}
 
+            {job.status === 'review' && job.review && (
+                <ScriptReview key={job.review.source_language ?? ''} segments={job.review.segments} rtl={job.target_language === 'urdu'}
+                    heard={job.review.source_language} unsure={job.review.source_unsure} onApprove={approve} onReanalyze={listenAgain} />
+            )}
+
             {job.status === 'failed' && (
                 <Panel className="max-w-2xl p-6 sm:p-8">
                     <h2 className="text-[17px] font-semibold">This dub did not finish</h2>
                     <p className="mt-2 text-sm leading-relaxed text-ink-2">{job.error || job.message || 'Something went wrong while processing.'}</p>
+                    <p className="mt-2 text-sm text-ink-3">Your video is still uploaded, so trying again starts straight away.</p>
                     <div className="mt-6 flex gap-2">
-                        <LinkButton href="/new">Start a new dub</LinkButton>
+                        <Button onClick={retry} loading={retrying}>Try again</Button>
                         <LinkButton href="/projects" variant="secondary">Back to projects</LinkButton>
                     </div>
                 </Panel>
@@ -186,8 +245,17 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
                                 {results.dub_audio_url && (
                                     <DownloadRow title="YouTube audio track" detail="AAC · add in YouTube Studio" href={results.dub_audio_url} />
                                 )}
-                                {results.whatsapp_url && (
-                                    <DownloadRow title="WhatsApp copy" detail="MP4 · under 15 MB" href={results.whatsapp_url} />
+                                {results.whatsapp_url ? (
+                                    <DownloadRow title="WhatsApp copy" detail="MP4 · under 16 MB" href={results.whatsapp_url} />
+                                ) : !audioOnly && (results.file_size_mb ?? 0) > 15 && (
+                                    <MakeRow
+                                        title="WhatsApp copy"
+                                        busy={waMaking || waRequesting}
+                                        onClick={makeWhatsApp}
+                                        detail={waMaking || waRequesting
+                                            ? 'Making it, this takes a few minutes'
+                                            : waStatus === 'failed' ? 'That did not work. Try again.' : 'MP4 under 16 MB, made when you ask'}
+                                    />
                                 )}
                                 {segments.length > 0 && (
                                     <DownloadRow title="Subtitles" detail="SRT · for YouTube and editors" onClick={() => downloadSrt(segments, `${base}-${job.target_language}`)} />

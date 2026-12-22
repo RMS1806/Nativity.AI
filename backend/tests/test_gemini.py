@@ -105,9 +105,25 @@ def test_non_retryable_error_fails_fast():
     assert client.models.calls == 1          # a bad request fails on every model: don't try others
 
 
-def test_invalid_json_is_an_error():
-    svc, _ = service("this is not json")
-    assert "invalid JSON" in svc.analyze_video(video_url="http://x/v.mp4")["error"]
+def test_unreadable_json_is_asked_again_then_reported():
+    svc, client = service("this is not json", fallbacks=["backup"])
+    assert "could not be read" in svc.analyze_video(video_url="http://x/v.mp4")["error"]
+    assert client.models.models_used == ["main", "main", "backup", "backup"]     # asked again, then next model
+
+
+def test_unreadable_json_then_a_good_answer_succeeds():
+    svc, client = service("{broken", ANALYSIS)
+    assert svc.analyze_video(video_url="http://x/v.mp4")["segments"][0]["translated_text"] == "नमस्ते"
+    assert client.models.calls == 2
+
+
+def test_trailing_commas_are_repaired():
+    """Regression: a fallback model answered with a stray comma before } and the whole dub failed."""
+    slipped = '{"segments": [{"start_time": 1.0, "translated_text": "a, }b",},], "x": {"y": [1, 2,],},}'
+    svc, client = service(slipped)
+    result = svc.analyze_video(video_url="http://x/v.mp4")
+    assert result["segments"][0]["translated_text"] == "a, }b"     # commas inside text are untouched
+    assert result["x"] == {"y": [1, 2]} and client.models.calls == 1
 
 
 def test_fenced_json_is_accepted():
@@ -160,3 +176,43 @@ def test_prompt_mentions_language_and_context():
     assert "Tamil (தமிழ்)" in prompt
     assert "last words" in prompt
     assert "first_speech_offset" not in prompt
+
+
+def test_shorten_lines_keeps_only_valid_answers():
+    svc, client = service({"lines": [{"id": 3, "text": "छोटा"}, {"id": 99, "text": "not asked"},
+                                     {"id": 5, "text": "  "}]})
+    out = svc.shorten_lines([{"id": 3, "text": "बहुत लंबी पंक्ति", "seconds_now": 4.2, "seconds_max": 2.9},
+                             {"id": 5, "text": "दूसरी", "seconds_now": 3, "seconds_max": 2}], "hindi")
+    assert out == {3: "छोटा"}
+    assert client.models.calls == 1                       # one request for all lines
+
+
+def test_shorten_lines_reports_errors():
+    svc, _ = service(RuntimeError("400 bad request"))
+    assert "error" in svc.shorten_lines([{"id": 1, "text": "x", "seconds_now": 3, "seconds_max": 2}], "hindi")
+
+
+def test_analysis_prompt_asks_for_decimal_times_and_speakers():
+    prompt = build_analysis_prompt("hindi")
+    assert "decimal seconds" in prompt and "speaker_gender" in prompt
+
+
+def test_every_language_asks_for_everyday_speech():
+    from config import LANGUAGES
+    for code in LANGUAGES:
+        prompt = build_analysis_prompt(code)
+        assert "LANGUAGE STYLE" in prompt and LANGUAGES[code]["style"].rstrip(".") in prompt, code
+    assert "आवश्यक" in build_analysis_prompt("hindi")      # concrete examples for Hindi
+
+
+def test_shorten_lines_accepts_string_ids_and_a_bare_list():
+    svc, _ = service([{"id": "3", "text": "छोटा"}, {"id": "4", "translated_text": "और"}])
+    out = svc.shorten_lines([{"id": 3, "text": "a", "seconds_now": 3, "seconds_max": 2},
+                             {"id": 4, "text": "b", "seconds_now": 3, "seconds_max": 2}], "hindi")
+    assert out == {3: "छोटा", 4: "और"}
+
+
+def test_prompt_asks_for_every_line_and_no_unused_fields():
+    prompt = build_analysis_prompt("hindi")
+    assert "COMPLETE TRANSCRIPT" in prompt and "cultural_adaptation" not in prompt and "on_screen_text" not in prompt
+

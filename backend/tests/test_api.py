@@ -15,6 +15,7 @@ def client(fake_db, fake_storage, monkeypatch):
     monkeypatch.setattr(routes.video, "run_localization", lambda *a: started.append(("video", a)))
     monkeypatch.setattr(routes.video, "run_audio_localization", lambda *a: started.append(("audio", a)))
     monkeypatch.setattr(routes.shorts, "run_shorts_generation", lambda *a: started.append(("shorts", a)))
+    monkeypatch.setattr(routes.video, "run_after_review", lambda *a: started.append(("after_review", a)))
     app.dependency_overrides[get_current_user_id] = lambda: "user_a"
     with TestClient(app) as c:
         c.started = started
@@ -41,7 +42,7 @@ def test_public_routes(client):
     health = client.get("/api/health").json()
     assert set(health["services"]) == {"gemini", "storage", "database", "ffmpeg"}
     codes = [l["code"] for l in client.get("/api/video/languages").json()["languages"]]
-    assert codes == ["hindi", "tamil", "bengali", "telugu", "marathi"]
+    assert codes == ["hindi", "tamil", "bengali", "telugu", "marathi", "gujarati", "kannada", "malayalam", "urdu"]
 
 
 def test_upload_url_is_scoped_to_user(client):
@@ -234,3 +235,143 @@ def test_rename_shorts_source_video(client, fake_db):
     source_id = r.json()["source_job_id"]
     assert client.patch(f"/api/video/{source_id}", json={"name": "Full cooking episode"}).status_code == 200
     assert client.get(f"/api/video/job/{source_id}").json()["title"] == "Full cooking episode"
+
+
+def test_whatsapp_copy_on_request(client, fake_db, monkeypatch):
+    import tasks
+    runs = []
+    monkeypatch.setattr(tasks, "_whatsapp_state", {})
+    monkeypatch.setattr(tasks, "run_whatsapp_copy", lambda *a: runs.append(a))
+    fake_db.create_job("big", "user_a", own_key(), "hindi")
+    fake_db.complete_job("big", output_s3_key="outputs/big/v.mp4", results={}, file_size_mb=120.0)
+
+    assert client.post("/api/video/big/whatsapp").json() == {"status": "processing"}
+    assert runs == [("big", "outputs/big/v.mp4", "hindi")]
+    # A second click while it is being made starts nothing new.
+    client.post("/api/video/big/whatsapp")
+    assert len(runs) == 1
+    assert client.get("/api/video/job/big").json()["results"]["whatsapp_status"] == "processing"
+
+    fake_db.set_whatsapp_key("big", "outputs/big/w.mp4")
+    tasks._whatsapp_state.clear()
+    body = client.post("/api/video/big/whatsapp").json()
+    assert body["status"] == "ready" and body["whatsapp_url"].endswith("outputs/big/w.mp4")
+
+
+def test_whatsapp_copy_refused_when_not_needed(client, fake_db):
+    fake_db.create_job("small", "user_a", own_key(), "hindi")
+    fake_db.complete_job("small", output_s3_key="outputs/small/v.mp4", results={}, file_size_mb=4.0)
+    assert client.post("/api/video/small/whatsapp").status_code == 400
+    fake_db.create_job("running", "user_a", own_key(), "hindi")
+    assert client.post("/api/video/running/whatsapp").status_code == 400
+    fake_db.create_job("theirs", "user_b", "uploads/user_b/x/z.mp4", "hindi")
+    assert client.post("/api/video/theirs/whatsapp").status_code == 404
+
+
+def test_run_whatsapp_copy_end_to_end(fake_db, fake_storage, tmp_path):
+    import tasks
+    from tests.conftest import make_video
+    fake_db.create_job("j", "user_a", own_key(), "hindi")
+    fake_storage.put("outputs/j/v.mp4", make_video(str(tmp_path / "v.mp4"), seconds=6))
+    tasks.claim_whatsapp_copy("j")
+    tasks.run_whatsapp_copy("j", "outputs/j/v.mp4", "hindi")
+    assert tasks.whatsapp_status("j") is None
+    assert fake_db.videos["j"]["whatsapp_url"] == "outputs/j/whatsapp_hindi.mp4"
+    assert "outputs/j/whatsapp_hindi.mp4" in fake_storage.objects
+
+
+def test_shorts_runs_show_progress_failure_retry_and_dismiss(client, fake_db):
+    fake_db.create_job("src", "user_a", own_key("talk.mp4"), "hindi")
+    fake_db.complete_job("src", output_s3_key="outputs/src/v.mp4", results={})
+    body = client.post("/api/shorts/generate", json={"source_job_id": "src"}).json()
+    run_id = body["run_id"]
+    assert client.started[-1] == ("shorts", (run_id, "src", "user_a", "outputs/src/v.mp4", 5))
+
+    runs = client.get("/api/shorts/runs").json()["runs"]
+    assert [(r["run_id"], r["status"], r["source_job_id"], r["source_title"]) for r in runs] == \
+        [(run_id, "pending", "src", "talk.mp4")]
+    assert client.delete(f"/api/shorts/runs/{run_id}").status_code == 400      # still going
+
+    fake_db.fail_job(run_id, "Processing failed: no moments", "no moments")
+    run = client.get("/api/shorts/runs").json()["runs"][0]
+    assert run["status"] == "failed" and run["error"] == "no moments"
+
+    retried = client.post(f"/api/shorts/runs/{run_id}/retry").json()
+    assert run_id not in fake_db.videos and retried["source_job_id"] == "src"
+    assert client.started[-1][1][0] == retried["run_id"]
+
+    fake_db.fail_job(retried["run_id"], "x", "x")
+    assert client.delete(f"/api/shorts/runs/{retried['run_id']}").status_code == 200
+    assert client.get("/api/shorts/runs").json()["runs"] == []
+    # Runs never show up as projects.
+    assert all(v["job_id"] == "src" for v in client.get("/api/video/history").json()["videos"])
+
+
+def test_other_users_runs_are_hidden(client, fake_db):
+    fake_db.create_job("r1", "user_b", "outputs/x/v.mp4", "original", "shorts", source_job_id="x")
+    assert client.get("/api/shorts/runs").json()["runs"] == []
+    assert client.post("/api/shorts/runs/r1/retry").status_code == 404
+
+
+def test_failed_dub_can_be_tried_again_from_the_same_upload(client, fake_db, fake_storage):
+    fake_db.create_job("bad", "user_a", own_key("talk.mp4"), "tamil", "audio_dub")
+    fake_db.rename_job("user_a", "bad", "My talk")
+    assert client.post("/api/video/bad/retry").status_code == 400        # not failed yet
+    fake_db.fail_job("bad", "Processing failed: x", "x")
+    new_id = client.post("/api/video/bad/retry").json()["job_id"]
+    assert "bad" not in fake_db.videos
+    new = fake_db.videos[new_id]
+    assert (new["input_file"], new["target_language"], new["job_type"], new["display_name"]) == \
+        (own_key("talk.mp4"), "tamil", "audio_dub", "My talk")
+    assert client.started[-1] == ("audio", (new_id, "user_a", own_key("talk.mp4"), "tamil"))
+    assert own_key("talk.mp4") not in fake_storage.deleted                 # the upload is kept
+    fake_db.create_job("theirs", "user_b", "uploads/user_b/x/z.mp4", "hindi")
+    fake_db.fail_job("theirs", "x", "x")
+    assert client.post("/api/video/theirs/retry").status_code == 404
+
+
+def test_review_pauses_then_voices_the_edited_script(client, fake_db):
+    job_id = client.post("/api/video/localize", json={"file_key": own_key(), "review": True}).json()["job_id"]
+    assert client.started[-1] == ("video", (job_id, "user_a", own_key(), "hindi", True, None))
+    draft = [{"start_time": "00:01.00", "end_time": "00:02.00", "original_text": "Hi", "translated_text": "नमस्कार"},
+             {"start_time": "00:03.00", "end_time": "00:04.00", "original_text": "Bye", "translated_text": "अलविदा"}]
+    assert client.post(f"/api/video/{job_id}/approve", json={}).status_code == 400   # not paused yet
+    fake_db.save_for_review(job_id, draft, {}, [])
+    fake_db.videos[job_id]["updated_at"] = "2020-01-01T00:00:00Z"          # waiting for hours is fine
+    body = client.get(f"/api/video/job/{job_id}").json()
+    assert body["status"] == "review" and body["review"]["segments"][0]["translated_text"] == "नमस्कार"
+
+    edits = {"lines": [{"index": 0, "translated_text": "  नमस्ते   दोस्तों "}, {"index": 9, "translated_text": "x"}]}
+    assert client.post(f"/api/video/{job_id}/approve", json=edits).json()["status"] == "pending"
+    assert client.started[-1] == ("after_review", (job_id, "user_a"))
+    approved = __import__("json").loads(fake_db.videos[job_id]["approved_segments"])
+    assert [l["translated_text"] for l in approved] == ["नमस्ते दोस्तों", "अलविदा"]
+
+
+def test_review_refuses_an_empty_script(client, fake_db):
+    fake_db.create_job("j", "user_a", own_key(), "hindi")
+    fake_db.save_for_review("j", [{"start_time": "00:01", "end_time": "00:02", "translated_text": "एक"}], {}, [])
+    r = client.post("/api/video/j/approve", json={"lines": [{"index": 0, "translated_text": "   "}]})
+    assert r.status_code == 400
+
+
+def test_one_upload_dubbed_into_several_languages(client, fake_db):
+    body = client.post("/api/video/localize", json={
+        "file_key": own_key(), "target_languages": ["tamil", "urdu", "tamil"], "source_language": "english"}).json()
+    assert len(body["job_ids"]) == 2 and body["job_id"] == body["job_ids"][0]
+    assert [fake_db.videos[j]["target_language"] for j in body["job_ids"]] == ["tamil", "urdu"]
+    assert client.started[-1][1][-2:] == (False, "english")
+    bad = client.post("/api/video/localize", json={"file_key": own_key(), "source_language": "<script>"})
+    assert bad.status_code == 422
+
+
+def test_unsure_language_can_be_heard_again(client, fake_db):
+    fake_db.create_job("j", "user_a", own_key(), "hindi", "audio_dub")
+    fake_db.save_for_review("j", [{"start_time": "00:01", "end_time": "00:02", "translated_text": "एक"}],
+                            {"source_language": "tamil", "source_unsure": True, "review_requested": False}, [])
+    review = client.get("/api/video/job/j").json()["review"]
+    assert review["source_language"] == "tamil" and review["source_unsure"] is True
+    assert client.post("/api/video/j/reanalyze", json={"source_language": "telugu"}).json()["status"] == "pending"
+    assert client.started[-1] == ("audio", ("j", "user_a", own_key(), "hindi", False, "telugu"))
+    assert fake_db.videos["j"]["status"] == "pending"
+

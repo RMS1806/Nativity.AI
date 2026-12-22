@@ -1,7 +1,7 @@
 import axios, { AxiosError } from 'axios';
 import type {
     CulturalInsight, CulturalReport, HistoryResponse, Language, LocalizationJob,
-    LocalizationResponse, Segment, ShortClip, ShortsSource, UploadResponse, YouTubeMetadata,
+    LocalizationResponse, Segment, ShortClip, ShortsRun, ShortsSource, UploadResponse, YouTubeMetadata,
 } from '@/types';
 
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
@@ -56,11 +56,20 @@ export async function uploadVideo(file: File, token: string, onProgress?: (perce
     return file_key;
 }
 
-export async function startLocalization(fileKey: string, targetLanguage: string, token: string,
-                                        audioOnly = false): Promise<LocalizationResponse> {
+/**
+ * Start a dub. targetLanguage may be a list: one project per language, all
+ * from the same upload. sourceLanguage: the language spoken, if known
+ * (otherwise it is detected).
+ */
+export async function startLocalization(fileKey: string, targetLanguage: string | string[], token: string,
+                                        audioOnly = false, review = false,
+                                        sourceLanguage?: string): Promise<LocalizationResponse> {
+    const targets = Array.isArray(targetLanguage)
+        ? { target_language: targetLanguage[0], target_languages: targetLanguage }
+        : { target_language: targetLanguage };
     const { data } = await api.post<LocalizationResponse>(
         audioOnly ? '/api/video/localize-audio' : '/api/video/localize',
-        { file_key: fileKey, target_language: targetLanguage },
+        { file_key: fileKey, ...targets, review, source_language: sourceLanguage || undefined },
         { headers: authHeaders(token) },
     );
     return data;
@@ -98,6 +107,29 @@ export async function renameProject(jobId: string, name: string, getToken: Token
     return data;
 }
 
+/** Voices a script the creator has checked. lines: only the edited ones. */
+export async function approveScript(jobId: string, lines: { index: number; translated_text: string }[],
+                                    getToken: TokenGetter): Promise<void> {
+    await api.post(`/api/video/${jobId}/approve`, { lines }, { headers: await bearer(getToken) });
+}
+
+/** The video is in another language than was heard: listen again in that one. */
+export async function reanalyze(jobId: string, sourceLanguage: string, getToken: TokenGetter): Promise<void> {
+    await api.post(`/api/video/${jobId}/reanalyze`, { source_language: sourceLanguage }, { headers: await bearer(getToken) });
+}
+
+/** Starts a failed dub again from the same upload. Returns the new job's id. */
+export async function retryProject(jobId: string, getToken: TokenGetter): Promise<{ job_id: string }> {
+    const { data } = await api.post(`/api/video/${jobId}/retry`, {}, { headers: await bearer(getToken) });
+    return data;
+}
+
+/** Starts a WhatsApp-sized copy of a finished dub. Poll the job for whatsapp_url. */
+export async function makeWhatsAppCopy(jobId: string, getToken: TokenGetter): Promise<{ status: 'processing' | 'ready'; whatsapp_url?: string }> {
+    const { data } = await api.post(`/api/video/${jobId}/whatsapp`, {}, { headers: await bearer(getToken) });
+    return data;
+}
+
 export async function deleteProject(jobId: string, getToken: TokenGetter): Promise<void> {
     await api.delete(`/api/video/${jobId}`, { headers: await bearer(getToken) });
 }
@@ -127,6 +159,20 @@ export async function getShortsSources(getToken: TokenGetter): Promise<ShortsSou
 export async function getShorts(sourceJobId: string, getToken: TokenGetter): Promise<ShortClip[]> {
     const { data } = await api.get<{ shorts: ShortClip[] }>(`/api/shorts/source/${sourceJobId}`, { headers: await bearer(getToken) });
     return data.shorts;
+}
+
+export async function getShortsRuns(getToken: TokenGetter): Promise<ShortsRun[]> {
+    const { data } = await api.get<{ runs: ShortsRun[] }>('/api/shorts/runs', { headers: await bearer(getToken) });
+    return data.runs;
+}
+
+export async function retryShortsRun(runId: string, getToken: TokenGetter): Promise<{ run_id: string; source_job_id: string }> {
+    const { data } = await api.post(`/api/shorts/runs/${runId}/retry`, {}, { headers: await bearer(getToken) });
+    return data;
+}
+
+export async function dismissShortsRun(runId: string, getToken: TokenGetter): Promise<void> {
+    await api.delete(`/api/shorts/runs/${runId}`, { headers: await bearer(getToken) });
 }
 
 export async function renameShort(shortId: string, title: string, getToken: TokenGetter): Promise<{ title: string }> {

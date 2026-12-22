@@ -26,11 +26,11 @@ export const metadata: Metadata = {
     template: "%s · Nativity.Ai",
   },
   description:
-    "Dub your videos into Hindi, Tamil, Bengali, Telugu and Marathi. Idioms adapted, every line timed to the speaker, with YouTube audio tracks, subtitles and Shorts.",
+    "Dub your videos into Hindi, Tamil, Bengali, Telugu, Marathi, Gujarati, Kannada, Malayalam and Urdu. Idioms adapted, every line timed to the speaker, with YouTube audio tracks, subtitles and Shorts.",
   openGraph: {
     title: "Nativity.Ai: AI dubbing for Indian creators",
     description:
-      "Dub your videos into Hindi, Tamil, Bengali, Telugu and Marathi, timed to the speaker.",
+      "Dub your videos into nine Indian languages, timed to the speaker.",
     type: "website",
   },
 };
