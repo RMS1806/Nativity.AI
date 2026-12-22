@@ -128,7 +128,12 @@ class JobService:
         if response["status"] == JobStatus.COMPLETE.value:
             response["results"] = self.results(row)
         elif response["status"] == JobStatus.REVIEW.value:
-            response["review"] = {"segments": loads_json(row.get("draft_segments"), [])}
+            report = loads_json(row.get("cultural_report"), {})
+            response["review"] = {
+                "segments": loads_json(row.get("draft_segments"), []),
+                "source_language": report.get("source_language"),
+                "source_unsure": bool(report.get("source_unsure")),
+            }
         return response
 
     def results(self, row: Dict[str, Any]) -> Dict[str, Any]:

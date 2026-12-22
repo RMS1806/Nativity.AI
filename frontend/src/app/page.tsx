@@ -146,7 +146,7 @@ export default function Home() {
                             AI dubbing for Indian creators
                         </h1>
                         <p className="mt-5 max-w-[34rem] text-[17px] leading-relaxed text-ink-2">
-                            Upload a video in English and get it back in Hindi, Tamil, Bengali, Telugu, Marathi, Gujarati, Kannada, Malayalam or Urdu. Idioms are adapted, and every line is timed to the speaker over your original music.
+                            Upload a video in English or any Indian language and get it back in Hindi, Tamil, Bengali, Telugu, Marathi, Gujarati, Kannada, Malayalam or Urdu, one language or several at once. Idioms are adapted, and every line is timed to the speaker over your original music.
                         </p>
                         <div className="mt-8 flex flex-wrap gap-3">
                             <StartButton />

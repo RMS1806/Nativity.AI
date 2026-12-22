@@ -140,13 +140,21 @@ class GeminiService:
         except Exception as err:  # Files expire after 48h anyway
             print(f"[Gemini] could not delete uploaded file {getattr(uploaded, 'name', '?')}: {err}")
 
-    def _analyze(self, media_part, target_language: str, continuation_context: Optional[str]) -> dict:
-        prompt = build_analysis_prompt(target_language, continuation_context)
+    def _analyze(self, media_part, target_language: str, continuation_context: Optional[str],
+                 source_language: Optional[str] = None) -> dict:
+        prompt = build_analysis_prompt(target_language, continuation_context, source_language)
         result = self._generate_json([media_part, prompt])
         if not isinstance(result, dict):
             raise GeminiError("Gemini returned an unexpected response shape")
         result.setdefault("segments", [])
-        result["source_language"] = "english"
+        if source_language:     # the creator said which language it is
+            result["source_language"], result["source_language_confidence"] = source_language, 1.0
+        else:
+            result["source_language"] = str(result.get("source_language") or "unknown").strip().lower()
+            try:
+                result["source_language_confidence"] = float(result.get("source_language_confidence"))
+            except (TypeError, ValueError):
+                result["source_language_confidence"] = 0.0
         result["target_language"] = target_language
         return result
 
@@ -158,6 +166,7 @@ class GeminiService:
         video_url: Optional[str] = None,
         target_language: str = "hindi",
         continuation_context: Optional[str] = None,
+        source_language: Optional[str] = None,
     ) -> dict:
         """
         Transcribe, translate and culturally adapt a video.
@@ -175,7 +184,7 @@ class GeminiService:
                 media = types.Part.from_uri(file_uri=video_url, mime_type="video/mp4")
             else:
                 uploaded = media = self._upload_file(video_path)
-            return self._analyze(media, target_language, continuation_context)
+            return self._analyze(media, target_language, continuation_context, source_language)
         except GeminiError as err:
             return {"error": str(err)}
         except Exception as err:
@@ -184,7 +193,8 @@ class GeminiService:
             if uploaded is not None:
                 self._delete_file(uploaded)
 
-    def analyze_audio(self, audio_path: str, target_language: str = "hindi") -> dict:
+    def analyze_audio(self, audio_path: str, target_language: str = "hindi",
+                      source_language: Optional[str] = None) -> dict:
         """Same output as analyze_video, from an audio file (no on-screen text)."""
         if not self.is_configured():
             return {"error": "Gemini API not configured. Set GOOGLE_API_KEY."}
@@ -194,7 +204,7 @@ class GeminiService:
         uploaded = None
         try:
             uploaded = self._upload_file(audio_path, mime)
-            return self._analyze(uploaded, target_language, None)
+            return self._analyze(uploaded, target_language, None, source_language)
         except GeminiError as err:
             return {"error": str(err)}
         except Exception as err:
@@ -329,10 +339,17 @@ def _style_line(target_language: str) -> str:
             f"{language_display(target_language)} script. No slang and no crude words")
 
 
-def build_analysis_prompt(target_language: str, continuation_context: Optional[str] = None) -> str:
+def build_analysis_prompt(target_language: str, continuation_context: Optional[str] = None,
+                          source_language: Optional[str] = None) -> str:
     """The transcreation prompt used for both video and audio analysis."""
     lang = language_display(target_language)
     style = language_style(target_language).rstrip(".")
+    if source_language:
+        source_note = (f"\nThe creator says this media is spoken in {source_language.title()}. "
+                       f"Transcribe it as {source_language.title()}.\n")
+    else:
+        source_note = ("\nFirst identify the language spoken in this media. It can be English, any Indian "
+                       "language, or any other language.\n")
 
     continuation_note = ""
     if continuation_context:
@@ -342,11 +359,13 @@ def build_analysis_prompt(target_language: str, continuation_context: Optional[s
             "Keep translation style, terminology and speaker identity consistent with that context.\n"
         )
 
-    return f'''You are Nativity.ai, an expert localization agent specializing in adapting English content for Indian audiences.
-{continuation_note}
+    return f'''You are Nativity.ai, an expert localization agent who adapts videos for Indian audiences.
+{source_note}{continuation_note}
 Analyze this media comprehensively and provide a JSON response with the following structure:
 
 {{
+  "source_language": "<the language spoken, as a lowercase English name: english, hindi, tamil, spanish...>",
+  "source_language_confidence": <0.0 to 1.0, how sure you are of source_language>,
   "video_metadata": {{
     "duration_seconds": <total duration>,
     "detected_speakers": <number of unique speakers>,
@@ -360,7 +379,7 @@ Analyze this media comprehensively and provide a JSON response with the followin
       "end_time": <seconds, a number with 2 decimals>,
       "speaker": "<speaker id from the speakers list, e.g. S1>",
       "speaker_gender": "<male|female>",
-      "original_text": "<exact English speech>",
+      "original_text": "<exact words as spoken, in the spoken language and its usual script>",
       "translated_text": "<{lang} translation>",
       "cultural_adaptation": {{
         "has_idiom": <boolean>,
@@ -370,7 +389,7 @@ Analyze this media comprehensively and provide a JSON response with the followin
       }},
       "on_screen_text": {{
         "detected": <boolean>,
-        "original": "<English text on screen>",
+        "original": "<text on screen, as written>",
         "translated": "<translated text>"
       }}
     }}
@@ -413,7 +432,7 @@ CRITICAL INSTRUCTIONS:
 6. Timestamps must be accurate to a tenth of a second. Give start_time and end_time as decimal seconds from the start of this media (83.40, not "01:23"). start_time is the moment the speaker starts the line, end_time the moment they finish. The dub is placed at these exact times, so do not round to whole seconds.
 6b. SPEAKERS: give each distinct person an id (S1, S2, ...) and keep it for every line they say. Set speaker_gender from how the voice sounds, so the dub uses a matching voice.
 7. IMPORTANT: Populate the "cultural_analysis" array with EVERY cultural adaptation made, explaining the reasoning
-8. LENGTH-MATCH FOR DUBBING: Each segment is dubbed into the window between its start_time and end_time. Keep "translated_text" close to the ORIGINAL spoken duration of that segment: concise, natural phrasing a speaker could comfortably say in that many seconds. Drop filler words and avoid padding. When {lang} would naturally be longer than the English, tighten the wording. It is better to be slightly shorter than to overflow the window.
+8. LENGTH-MATCH FOR DUBBING: Each segment is dubbed into the window between its start_time and end_time. Keep "translated_text" close to the ORIGINAL spoken duration of that segment: concise, natural phrasing a speaker could comfortably say in that many seconds. Drop filler words and avoid padding. When {lang} would naturally be longer than the original, tighten the wording. It is better to be slightly shorter than to overflow the window.
 
 Return ONLY valid JSON, no additional text.'''
 

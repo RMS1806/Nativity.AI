@@ -19,6 +19,7 @@ SEGMENTS = [
 
 def analysis(segments=SEGMENTS):
     return {"segments": [dict(s) for s in segments], "cultural_report": {"idioms_adapted": 1},
+            "source_language": "english", "source_language_confidence": 0.95,
             "cultural_analysis": [{"timestamp": "00:04", "type": "idiom"}],
             "tts_instructions": {"recommended_voice_gender": "male"}}
 
@@ -107,7 +108,7 @@ def test_missing_public_url_fails(fake_db, fake_storage, monkeypatch):
 
 
 def test_audio_dub_pipeline(uploaded, fake_db, fake_storage, tts_tones, monkeypatch):
-    monkeypatch.setattr(tasks.gemini_service, "analyze_audio", lambda path, target_language: analysis())
+    monkeypatch.setattr(tasks.gemini_service, "analyze_audio", lambda path, target_language, source_language=None: analysis())
     job_id = start(fake_db, uploaded, "audio_dub")
     tasks.run_audio_localization(job_id, "u1", uploaded, "hindi")
     row = fake_db.videos[job_id]
@@ -266,4 +267,37 @@ def test_review_then_voice_the_approved_script(job_type, uploaded, fake_db, fake
     assert row["status"] == "complete", row["error_message"]
     assert __import__("json").loads(row["draft_segments"])[1]["translated_text"] == "आसान"
     assert row["output_s3_key"] in fake_storage.objects
+
+
+def test_unsure_language_pauses_for_the_creator(uploaded, fake_db, tts_tones, monkeypatch):
+    unsure = dict(analysis(), source_language="tamil", source_language_confidence=0.3)
+    monkeypatch.setattr(tasks.gemini_service, "analyze_video", lambda **kw: unsure)
+    job_id = start(fake_db, uploaded)
+    tasks.run_localization(job_id, "u1", uploaded, "hindi")          # no review asked for
+    row = fake_db.videos[job_id]
+    assert row["status"] == "review"
+    report = __import__("json").loads(row["cultural_report"])
+    assert report["source_language"] == "tamil" and report["source_unsure"] and not report["review_requested"]
+
+
+def test_named_language_is_passed_to_gemini_and_trusted(uploaded, fake_db, tts_tones, monkeypatch):
+    seen = []
+
+    def analyze(**kw):
+        seen.append(kw.get("source_language"))
+        return dict(analysis(), source_language="marathi", source_language_confidence=1.0)
+
+    monkeypatch.setattr(tasks.gemini_service, "analyze_video", analyze)
+    job_id = start(fake_db, uploaded)
+    tasks.run_localization(job_id, "u1", uploaded, "hindi", False, "marathi")
+    assert seen == ["marathi"] and fake_db.videos[job_id]["status"] == "complete"
+
+
+def test_video_already_in_the_target_language_fails_clearly(uploaded, fake_db, tts_tones, monkeypatch):
+    same = dict(analysis(), source_language="hindi", source_language_confidence=0.9)
+    monkeypatch.setattr(tasks.gemini_service, "analyze_video", lambda **kw: same)
+    job_id = start(fake_db, uploaded)
+    tasks.run_localization(job_id, "u1", uploaded, "hindi")
+    row = fake_db.videos[job_id]
+    assert row["status"] == "failed" and "already in Hindi" in row["error_message"]
 

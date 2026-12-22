@@ -20,6 +20,7 @@ import uuid
 from contextlib import contextmanager
 from typing import Callable, Optional
 
+from config import LANGUAGES
 from models import JobStatus
 from services.db_service import db_service
 from services.ffmpeg_service import ffmpeg_service, format_timestamp, parse_timestamp
@@ -31,7 +32,8 @@ from services.tts_service import MAX_RATE_PERCENT, TTSService, resolve_gender
 CHUNK_THRESHOLD_S = 240.0     # longer videos are analyzed in chunks...
 CHUNK_TARGET_S = 240.0        # ...of about this length, cut at silences
 WHATSAPP_LIMIT_MB = 15
-SHORTEN_ABOVE = 1.15          # a line needing more than this speed-up is rewritten shorter first
+SHORTEN_ABOVE = 1.15
+SOURCE_CONFIDENCE_MIN = 0.6   # below this, ask the creator which language the video is in          # a line needing more than this speed-up is rewritten shorter first
 STALE_TEMP_DIR_S = 2 * 3600
 
 # One pipeline at a time: concurrent FFmpeg encodes would OOM the instance.
@@ -205,7 +207,8 @@ def build_vtt(segments: list) -> str:
 
 # ── Gemini analysis strategies ───────────────────────────────────────────────
 
-def analyze_in_chunks(video_path: str, language: str, temp_dir: str, video_url: Optional[str] = None) -> dict:
+def analyze_in_chunks(video_path: str, language: str, temp_dir: str, video_url: Optional[str] = None,
+                      source_language: Optional[str] = None) -> dict:
     """
     Long videos: split at silences into ~4 min chunks, analyze each chunk
     (with the previous chunk's last lines as context), then shift timestamps
@@ -218,8 +221,10 @@ def analyze_in_chunks(video_path: str, language: str, temp_dir: str, video_url: 
     os.remove(audio)
     if len(chunks) <= 1:
         if video_url:
-            return gemini_service.analyze_video(video_url=video_url, target_language=language)
-        return gemini_service.analyze_video(video_path=video_path, target_language=language)
+            return gemini_service.analyze_video(video_url=video_url, target_language=language,
+                                                source_language=source_language)
+        return gemini_service.analyze_video(video_path=video_path, target_language=language,
+                                            source_language=source_language)
 
     merged: Optional[dict] = None
     segments, cultural = [], []
@@ -228,8 +233,11 @@ def analyze_in_chunks(video_path: str, language: str, temp_dir: str, video_url: 
         path = os.path.join(temp_dir, f"chunk_{i:03d}.mp4")
         if not ffmpeg_service.cut_analysis_chunk(video_path, start, end - start, path):
             raise PipelineError(f"Could not cut part {i + 1} of the video.")
+        # After the first part, every part is told the language the first one heard.
+        hint = source_language or (merged or {}).get("source_language")
         result = gemini_service.analyze_video(video_path=path, target_language=language,
-                                              continuation_context=context)
+                                              continuation_context=context,
+                                              source_language=hint if hint and hint != "unknown" else None)
         os.remove(path)
         if "error" in result:
             raise PipelineError(f"Gemini analysis failed on part {i + 1}/{len(chunks)}: {result['error']}")
@@ -251,7 +259,7 @@ def analyze_in_chunks(video_path: str, language: str, temp_dir: str, video_url: 
 
 
 def analyze_video_source(job_id: str, video_url: str, language: str,
-                         local_path: str, temp_dir: str) -> dict:
+                         local_path: str, temp_dir: str, source_language: Optional[str] = None) -> dict:
     """Pick the cheapest analysis route that works for this video (already downloaded to local_path)."""
     info = ffmpeg_service.probe(local_path)
     if "error" in info:
@@ -260,16 +268,19 @@ def analyze_video_source(job_id: str, video_url: str, language: str,
     print(f"[Job {job_id[:8]}] duration={duration:.1f}s codec={codec}")
 
     if duration > CHUNK_THRESHOLD_S:
-        return analyze_in_chunks(local_path, language, temp_dir, video_url=video_url)
+        return analyze_in_chunks(local_path, language, temp_dir, video_url=video_url,
+                                 source_language=source_language)
 
     def from_disk() -> dict:
-        return gemini_service.analyze_video(video_path=local_path, target_language=language)
+        return gemini_service.analyze_video(video_path=local_path, target_language=language,
+                                            source_language=source_language)
 
     # Gemini's URL fetcher reliably handles only H.264; other codecs go
     # through the Files API, which transcodes on Google's side.
     if codec and codec != "h264":
         return from_disk()
-    result = gemini_service.analyze_video(video_url=video_url, target_language=language)
+    result = gemini_service.analyze_video(video_url=video_url, target_language=language,
+                                          source_language=source_language)
     if "error" in result and ("400" in result["error"] or "invalid_argument" in result["error"].lower()):
         print(f"[Job {job_id[:8]}] URL fetch rejected, falling back to upload: {result['error']}")
         return from_disk()
@@ -278,13 +289,34 @@ def analyze_video_source(job_id: str, video_url: str, language: str,
 
 # ── Pipelines ────────────────────────────────────────────────────────────────
 
-def run_localization(job_id: str, user_id: str, file_key: str, target_language: str, review: bool = False) -> None:
-    _run_job(job_id, lambda: _localize(job_id, file_key, target_language, review))
+def run_localization(job_id: str, user_id: str, file_key: str, target_language: str, review: bool = False,
+                     source_language: Optional[str] = None) -> None:
+    _run_job(job_id, lambda: _localize(job_id, file_key, target_language, review, source_language))
 
 
 def run_audio_localization(job_id: str, user_id: str, file_key: str, target_language: str,
-                           review: bool = False) -> None:
-    _run_job(job_id, lambda: _localize_audio(job_id, file_key, target_language, review))
+                           review: bool = False, source_language: Optional[str] = None) -> None:
+    _run_job(job_id, lambda: _localize_audio(job_id, file_key, target_language, review, source_language))
+
+
+def _check_source(job_id: str, analysis: dict, language: str, review: bool, source_language: Optional[str]) -> bool:
+    """
+    Record what was heard, refuse a video already in the target language, and
+    say whether to pause for the creator: they asked to review, or Gemini was
+    unsure of the language (and the creator did not name it).
+    """
+    heard = analysis.get("source_language") or "unknown"
+    confidence = float(analysis.get("source_language_confidence") or 0.0)
+    unsure = not source_language and confidence < SOURCE_CONFIDENCE_MIN
+    if heard == language and not unsure:
+        raise PipelineError(f"This video is already in {LANGUAGES[language]['name']}. Choose another language to dub it into.")
+    report = analysis.get("cultural_report")
+    report = report if isinstance(report, dict) else {}
+    report.update(source_language=heard, source_confidence=round(confidence, 2),
+                  source_unsure=unsure, review_requested=review)
+    analysis["cultural_report"] = report
+    print(f"[Job {job_id[:8]}] heard {heard} ({confidence:.2f}){', asking the creator' if unsure else ''}")
+    return review or unsure
 
 
 def run_after_review(job_id: str, user_id: str) -> None:
@@ -326,15 +358,17 @@ def _continue_after_review(job_id: str) -> None:
             _finish_video(job_id, row["input_file"], language, analysis, tmp)
 
 
-def _localize(job_id: str, file_key: str, language: str, review: bool = False) -> None:
+def _localize(job_id: str, file_key: str, language: str, review: bool = False,
+              source_language: Optional[str] = None) -> None:
     video_url = _require_public_url(file_key)
     with _workspace(f"nativity_{job_id[:8]}_") as tmp:
         local_video = os.path.join(tmp, "input.mp4")
         job_service.update(job_id, JobStatus.ANALYZING, 10, "Getting your video ready...")
         _download(file_key, local_video)
         job_service.update(job_id, progress=15, message="Gemini is analyzing your video...")
-        analysis = _check_analysis(analyze_video_source(job_id, video_url, language, local_video, tmp))
-        if review:
+        analysis = _check_analysis(analyze_video_source(job_id, video_url, language, local_video, tmp,
+                                                        source_language))
+        if _check_source(job_id, analysis, language, review, source_language):
             _pause_for_review(job_id, analysis)
             return
         job_service.update(job_id, progress=45, message=f"Analysis complete! Found {len(analysis['segments'])} segments")
@@ -398,7 +432,8 @@ def _finish_video(job_id: str, file_key: str, language: str, analysis: dict, tmp
     print(f"[Job {job_id[:8]}] complete")
 
 
-def _localize_audio(job_id: str, file_key: str, language: str, review: bool = False) -> None:
+def _localize_audio(job_id: str, file_key: str, language: str, review: bool = False,
+                    source_language: Optional[str] = None) -> None:
     with _workspace(f"nativity_audio_{job_id[:8]}_") as tmp:
         analysis_audio = os.path.join(tmp, "analysis.m4a")
         job_service.update(job_id, JobStatus.ANALYZING, 10, "Extracting audio track...")
@@ -407,8 +442,9 @@ def _localize_audio(job_id: str, file_key: str, language: str, review: bool = Fa
             raise PipelineError("Could not read the video's audio track.")
 
         job_service.update(job_id, progress=25, message="Gemini is analyzing the audio...")
-        analysis = _check_analysis(gemini_service.analyze_audio(analysis_audio, target_language=language))
-        if review:
+        analysis = _check_analysis(gemini_service.analyze_audio(analysis_audio, target_language=language,
+                                                                source_language=source_language))
+        if _check_source(job_id, analysis, language, review, source_language):
             _pause_for_review(job_id, analysis)
             return
         job_service.update(job_id, progress=45, message=f"Analysis done! {len(analysis['segments'])} segments found")

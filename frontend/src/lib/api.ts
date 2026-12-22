@@ -56,11 +56,20 @@ export async function uploadVideo(file: File, token: string, onProgress?: (perce
     return file_key;
 }
 
-export async function startLocalization(fileKey: string, targetLanguage: string, token: string,
-                                        audioOnly = false, review = false): Promise<LocalizationResponse> {
+/**
+ * Start a dub. targetLanguage may be a list: one project per language, all
+ * from the same upload. sourceLanguage: the language spoken, if known
+ * (otherwise it is detected).
+ */
+export async function startLocalization(fileKey: string, targetLanguage: string | string[], token: string,
+                                        audioOnly = false, review = false,
+                                        sourceLanguage?: string): Promise<LocalizationResponse> {
+    const targets = Array.isArray(targetLanguage)
+        ? { target_language: targetLanguage[0], target_languages: targetLanguage }
+        : { target_language: targetLanguage };
     const { data } = await api.post<LocalizationResponse>(
         audioOnly ? '/api/video/localize-audio' : '/api/video/localize',
-        { file_key: fileKey, target_language: targetLanguage, review },
+        { file_key: fileKey, ...targets, review, source_language: sourceLanguage || undefined },
         { headers: authHeaders(token) },
     );
     return data;
@@ -102,6 +111,11 @@ export async function renameProject(jobId: string, name: string, getToken: Token
 export async function approveScript(jobId: string, lines: { index: number; translated_text: string }[],
                                     getToken: TokenGetter): Promise<void> {
     await api.post(`/api/video/${jobId}/approve`, { lines }, { headers: await bearer(getToken) });
+}
+
+/** The video is in another language than was heard: listen again in that one. */
+export async function reanalyze(jobId: string, sourceLanguage: string, getToken: TokenGetter): Promise<void> {
+    await api.post(`/api/video/${jobId}/reanalyze`, { source_language: sourceLanguage }, { headers: await bearer(getToken) });
 }
 
 /** Starts a failed dub again from the same upload. Returns the new job's id. */

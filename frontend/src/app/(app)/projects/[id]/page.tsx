@@ -10,7 +10,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Button, LinkButton, Panel, Skeleton, StatusBadge } from '@/components/ui';
 import { RenameField } from '@/components/rename';
 import { ComparePlayer, CulturalNotes, DownloadRow, JobProgress, MakeRow, Script, ScriptReview, YouTubeDetails } from '@/components/project-parts';
-import { approveScript, deleteProject, errorMessage, makeWhatsAppCopy, renameProject, retryProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
+import { approveScript, deleteProject, errorMessage, makeWhatsAppCopy, reanalyze, renameProject, retryProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
 import { cn, fileName, formatSize, formatWhen } from '@/lib/format';
 import { languageName } from '@/lib/languages';
 import { downloadSrt } from '@/lib/srt-utils';
@@ -78,6 +78,15 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
             await load();
         } catch (err) {
             toast.error(errorMessage(err, 'Could not start the voice.'));
+        }
+    };
+
+    const listenAgain = async (sourceLanguage: string) => {
+        try {
+            await reanalyze(id, sourceLanguage, getToken);
+            await load();
+        } catch (err) {
+            toast.error(errorMessage(err, 'Could not start again.'));
         }
     };
 
@@ -196,7 +205,8 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
             )}
 
             {job.status === 'review' && job.review && (
-                <ScriptReview segments={job.review.segments} rtl={job.target_language === 'urdu'} onApprove={approve} />
+                <ScriptReview key={job.review.source_language ?? ''} segments={job.review.segments} rtl={job.target_language === 'urdu'}
+                    heard={job.review.source_language} unsure={job.review.source_unsure} onApprove={approve} onReanalyze={listenAgain} />
             )}
 
             {job.status === 'failed' && (

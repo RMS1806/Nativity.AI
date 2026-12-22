@@ -29,6 +29,14 @@ class LocalizationRequest(BaseModel):
     file_key: str = Field(..., description="Storage key of the uploaded video")
     target_language: TargetLanguage = Field(default=TargetLanguage.HINDI)
     review: bool = Field(default=False, description="Pause after translation so the creator can edit the script")
+    # Dub one upload into several languages: one job each. Overrides target_language when given.
+    target_languages: Optional[list[TargetLanguage]] = Field(default=None, max_length=len(LANGUAGES))
+    # The language spoken in the video, if the creator knows it; otherwise Gemini detects it.
+    source_language: Optional[str] = Field(default=None, pattern=r"^[a-z][a-z ]{1,29}$")
+
+
+class ReanalyzeRequest(BaseModel):
+    source_language: str = Field(..., pattern=r"^[a-z][a-z ]{1,29}$")
 
 
 class JobStatus(str, Enum):

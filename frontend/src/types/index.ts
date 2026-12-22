@@ -68,11 +68,13 @@ export interface LocalizationJob {
     input_url?: string | null;
     results?: JobResults;
     /** Present while the job waits for the creator to check the script. */
-    review?: { segments: Segment[] };
+    review?: { segments: Segment[]; source_language?: string | null; source_unsure?: boolean };
 }
 
 export interface LocalizationResponse {
     job_id: string;
+    /** One job per target language when several were picked. */
+    job_ids?: string[];
     status: string;
     message: string;
 }

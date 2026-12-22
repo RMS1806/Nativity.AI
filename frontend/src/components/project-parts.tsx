@@ -5,6 +5,7 @@ import { Check, Copy, Download, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, Panel, Spinner } from '@/components/ui';
 import { cn } from '@/lib/format';
+import { SOURCE_LANGUAGES, languageName } from '@/lib/languages';
 import type { CulturalInsight, CulturalReport, JobStatus, Segment, YouTubeMetadata } from '@/types';
 
 /* ── Progress ─────────────────────────────────────────────────────────── */
@@ -161,13 +162,18 @@ export function Script({ segments }: { segments: Segment[] }) {
 /* ── Script review ────────────────────────────────────────────────────── */
 
 /** The draft script, editable line by line, before anything is voiced. */
-export function ScriptReview({ segments, rtl, onApprove }: {
+export function ScriptReview({ segments, rtl, heard, unsure, onApprove, onReanalyze }: {
     segments: Segment[];
     rtl?: boolean;
+    /** The language Gemini heard, and whether it was unsure of it. */
+    heard?: string | null;
+    unsure?: boolean;
     onApprove: (lines: { index: number; translated_text: string }[]) => Promise<void>;
+    onReanalyze: (sourceLanguage: string) => Promise<void>;
 }) {
     const [texts, setTexts] = useState(() => segments.map((s) => s.translated_text ?? ''));
     const [busy, setBusy] = useState(false);
+    const [spoken, setSpoken] = useState(SOURCE_LANGUAGES.some((l) => l.code === heard) ? heard! : 'english');
     const changed = texts.map((t, i) => t.trim() !== (segments[i].translated_text ?? '').trim());
     const edits = changed.filter(Boolean).length;
 
@@ -182,6 +188,24 @@ export function ScriptReview({ segments, rtl, onApprove }: {
 
     return (
         <div className="max-w-4xl">
+            {unsure && (
+                <Panel className="mb-4 border-accent/50 p-5">
+                    <h2 className="text-[15px] font-semibold">Is the video in {languageName(heard) || 'this language'}?</h2>
+                    <p className="mt-1 text-sm leading-relaxed text-ink-3">
+                        We were not sure which language is spoken. If the original lines below look wrong, choose the right language and we will listen again.
+                    </p>
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                        <select value={spoken} onChange={(e) => setSpoken(e.target.value)} disabled={busy} aria-label="Language spoken in the video"
+                            className="h-9 rounded-[var(--radius-control)] border border-line bg-field px-3 text-sm text-ink outline-none hover:border-line-strong focus:border-accent">
+                            {SOURCE_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
+                        </select>
+                        <Button variant="secondary" size="sm" loading={busy} disabled={spoken === heard}
+                            onClick={async () => { setBusy(true); try { await onReanalyze(spoken); } finally { setBusy(false); } }}>
+                            Listen again
+                        </Button>
+                    </div>
+                </Panel>
+            )}
             <Panel className="overflow-hidden">
                 <div className="border-b border-line px-5 py-4">
                     <h2 className="text-[17px] font-semibold">Check the script before it is voiced</h2>

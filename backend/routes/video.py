@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from config import LANGUAGES
 from dependencies import get_current_user_id
-from models import LocalizationRequest, VideoUploadRequest, VideoUploadResponse
+from models import JobStatus, LocalizationRequest, ReanalyzeRequest, VideoUploadRequest, VideoUploadResponse
 from services.db_service import db_service
 from services.gemini_service import gemini_service
 from services.job_service import job_service
@@ -71,14 +71,20 @@ def get_upload_url(request: VideoUploadRequest, user_id: str = Depends(get_curre
 
 def _start(request: LocalizationRequest, user_id: str, background: BackgroundTasks,
            job_type: str, runner) -> dict:
+    """One job per target language, all from the same upload; they run one after another."""
     assert_file_key_owned(request.file_key, user_id)
-    language = request.target_language.value
-    job_id = job_service.create_job(user_id, request.file_key, language, job_type)
-    if request.review:
-        background.add_task(runner, job_id, user_id, request.file_key, language, True)
-    else:
-        background.add_task(runner, job_id, user_id, request.file_key, language)
-    return {"job_id": job_id, "status": "pending", "message": "Job started. Poll /api/video/job/{job_id}."}
+    languages = list(dict.fromkeys(l.value for l in (request.target_languages or [request.target_language])))
+    job_ids = []
+    for language in languages:
+        job_id = job_service.create_job(user_id, request.file_key, language, job_type)
+        if request.review or request.source_language:
+            background.add_task(runner, job_id, user_id, request.file_key, language,
+                                request.review, request.source_language)
+        else:
+            background.add_task(runner, job_id, user_id, request.file_key, language)
+        job_ids.append(job_id)
+    return {"job_id": job_ids[0], "job_ids": job_ids, "status": "pending",
+            "message": "Job started. Poll /api/video/job/{job_id}."}
 
 
 @router.post("/localize")
@@ -132,6 +138,26 @@ def approve_script(job_id: str, request: ApproveRequest, background: BackgroundT
         raise HTTPException(status_code=400, detail="The script is empty. Keep at least one line.")
     db_service.approve_script(job_id, segments)
     background.add_task(run_after_review, job_id, user_id)
+    return {"job_id": job_id, "status": "pending"}
+
+
+@router.post("/{job_id}/reanalyze")
+def reanalyze(job_id: str, request: ReanalyzeRequest, background: BackgroundTasks,
+              user_id: str = Depends(get_current_user_id)):
+    """
+    The creator says the video is in another language than Gemini heard:
+    listen again with that language. Pauses again only if they asked to
+    review the script.
+    """
+    row = get_owned_job(job_id, user_id)
+    if row.get("status") != "review":
+        raise HTTPException(status_code=400, detail="This dub is not waiting for you.")
+    report = loads_json(row.get("cultural_report"), {})
+    review = bool(report.get("review_requested"))
+    language = row.get("target_language") or "hindi"
+    runner = run_audio_localization if row.get("job_type") == "audio_dub" else run_localization
+    job_service.update(job_id, JobStatus.PENDING, 5, f"Listening again in {request.source_language.title()}...")
+    background.add_task(runner, job_id, user_id, row["input_file"], language, review, request.source_language)
     return {"job_id": job_id, "status": "pending"}
 
 

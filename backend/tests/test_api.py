@@ -332,7 +332,7 @@ def test_failed_dub_can_be_tried_again_from_the_same_upload(client, fake_db, fak
 
 def test_review_pauses_then_voices_the_edited_script(client, fake_db):
     job_id = client.post("/api/video/localize", json={"file_key": own_key(), "review": True}).json()["job_id"]
-    assert client.started[-1] == ("video", (job_id, "user_a", own_key(), "hindi", True))
+    assert client.started[-1] == ("video", (job_id, "user_a", own_key(), "hindi", True, None))
     draft = [{"start_time": "00:01.00", "end_time": "00:02.00", "original_text": "Hi", "translated_text": "नमस्कार"},
              {"start_time": "00:03.00", "end_time": "00:04.00", "original_text": "Bye", "translated_text": "अलविदा"}]
     assert client.post(f"/api/video/{job_id}/approve", json={}).status_code == 400   # not paused yet
@@ -353,4 +353,25 @@ def test_review_refuses_an_empty_script(client, fake_db):
     fake_db.save_for_review("j", [{"start_time": "00:01", "end_time": "00:02", "translated_text": "एक"}], {}, [])
     r = client.post("/api/video/j/approve", json={"lines": [{"index": 0, "translated_text": "   "}]})
     assert r.status_code == 400
+
+
+def test_one_upload_dubbed_into_several_languages(client, fake_db):
+    body = client.post("/api/video/localize", json={
+        "file_key": own_key(), "target_languages": ["tamil", "urdu", "tamil"], "source_language": "english"}).json()
+    assert len(body["job_ids"]) == 2 and body["job_id"] == body["job_ids"][0]
+    assert [fake_db.videos[j]["target_language"] for j in body["job_ids"]] == ["tamil", "urdu"]
+    assert client.started[-1][1][-2:] == (False, "english")
+    bad = client.post("/api/video/localize", json={"file_key": own_key(), "source_language": "<script>"})
+    assert bad.status_code == 422
+
+
+def test_unsure_language_can_be_heard_again(client, fake_db):
+    fake_db.create_job("j", "user_a", own_key(), "hindi", "audio_dub")
+    fake_db.save_for_review("j", [{"start_time": "00:01", "end_time": "00:02", "translated_text": "एक"}],
+                            {"source_language": "tamil", "source_unsure": True, "review_requested": False}, [])
+    review = client.get("/api/video/job/j").json()["review"]
+    assert review["source_language"] == "tamil" and review["source_unsure"] is True
+    assert client.post("/api/video/j/reanalyze", json={"source_language": "telugu"}).json()["status"] == "pending"
+    assert client.started[-1] == ("audio", ("j", "user_a", own_key(), "hindi", False, "telugu"))
+    assert fake_db.videos["j"]["status"] == "pending"
 

@@ -13,6 +13,12 @@ export const LANGUAGES: Language[] = [
     { code: 'urdu', name: 'Urdu', native: 'اردو' },
 ];
 
+/** Languages a video may be spoken in, for "the video is in...". Others are detected too. */
+export const SOURCE_LANGUAGES: { code: string; name: string }[] = [
+    { code: 'english', name: 'English' },
+    ...LANGUAGES.map(({ code, name }) => ({ code, name })),
+];
+
 export function languageName(code?: string | null): string {
     if (!code) return '';
     return LANGUAGES.find((l) => l.code === code)?.name ?? code.charAt(0).toUpperCase() + code.slice(1);
