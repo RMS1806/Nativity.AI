@@ -171,3 +171,55 @@ def test_fragmented_mp4_upload_is_dubbed(tmp_path, fake_db, fake_storage, tts_to
     row = fake_db.videos[job_id]
     assert row["status"] == "complete", row["error_message"]
     assert ffmpeg_service.probe(fake_storage.objects[row["output_s3_key"]])["duration"] == pytest.approx(8.0, abs=0.3)
+
+
+def test_long_lines_are_tightened_then_voiced_faster(tmp_path, fake_db, fake_storage, tts_tones, monkeypatch):
+    """Too long for its slot: Gemini shortens it, the script follows, and the voice speeds up only what is left."""
+    long_line = "ब" * 60                       # fake voice: 0.08 s a character -> 4.8 s
+    segments = [
+        {"start_time": 1.0, "end_time": 3.0, "original_text": "a", "translated_text": long_line,
+         "speaker": "S1", "speaker_gender": "male"},
+        {"start_time": 3.5, "end_time": 5.0, "original_text": "b", "translated_text": "ठीक है",
+         "speaker": "S2", "speaker_gender": "female"},
+    ]
+    asked = []
+
+    def shorten(lines, language):
+        asked.append(lines)
+        return {lines[0]["id"]: "ब" * 32}       # 2.56 s: still a little long for the 2.35 s room
+
+    voiced = []
+    from services.tts_service import TTSService
+    original = TTSService.synthesize
+
+    async def record(self, text, voice, path, rate=0, pitch="+0Hz"):
+        voiced.append((len(text), voice, rate))
+        await original(self, text, voice, path, rate=rate, pitch=pitch)
+
+    monkeypatch.setattr(TTSService, "synthesize", record)
+    monkeypatch.setattr(tasks.gemini_service, "analyze_video", lambda **kw: analysis(segments))
+    monkeypatch.setattr(tasks.gemini_service, "shorten_lines", shorten)
+    key = fake_storage.put("uploads/u1/abc/talk.mp4", make_video(str(tmp_path / "v.mp4"), seconds=8))
+    job_id = start(fake_db, key)
+    tasks.run_localization(job_id, "u1", key, "hindi")
+
+    row = fake_db.videos[job_id]
+    assert row["status"] == "complete", row["error_message"]
+    assert [l["id"] for l in asked[0]] == [0]                 # only the long line was sent
+    assert asked[0][0]["seconds_max"] == pytest.approx(2.35, abs=0.05)
+    script = __import__("json").loads(row["draft_segments"]) if isinstance(row["draft_segments"], str) else row["draft_segments"]
+    assert script[0]["translated_text"] == "ब" * 32            # subtitles follow the shorter line
+    assert script[0]["start_time"] == "00:01.00"               # decimal seconds stored as MM:SS.ss
+    assert (32, "hi-IN-MadhurNeural", 10) in voiced            # the leftover 9% is spoken faster
+    assert any(v == "hi-IN-SwaraNeural" for _, v, _ in voiced)  # the woman gets a female voice
+
+
+def test_failed_shortening_keeps_the_line(tmp_path, fake_db, fake_storage, tts_tones, monkeypatch):
+    segments = [{"start_time": 1.0, "end_time": 2.0, "original_text": "a", "translated_text": "ब" * 50}]
+    monkeypatch.setattr(tasks.gemini_service, "analyze_video", lambda **kw: analysis(segments))
+    monkeypatch.setattr(tasks.gemini_service, "shorten_lines", lambda lines, language: {"error": "quota"})
+    key = fake_storage.put("uploads/u1/abc/talk.mp4", make_video(str(tmp_path / "v.mp4"), seconds=6))
+    job_id = start(fake_db, key)
+    tasks.run_localization(job_id, "u1", key, "hindi")
+    row = fake_db.videos[job_id]
+    assert row["status"] == "complete", row["error_message"]

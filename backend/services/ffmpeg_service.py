@@ -5,14 +5,17 @@ How a dub is built
 ------------------
 1. plan_segments(): for every TTS clip, work out where it starts (its
    segment's start_time) and how much to speed it up (atempo) so it fits its
-   time slot, capped at MAX_TEMPO.
+   room: the original line's slot, plus the pause after it up to the next
+   line (at most MAX_OVERRUN_S past the original line's end), so a line runs
+   into silence before it is sped up. Capped at MAX_TEMPO.
 2. build_dub_track(): place every clip at its absolute start time on one
    silent timeline. Clips are mixed in batches of MIX_BATCH_SIZE so each FFmpeg
    filter graph stays small (Render's free tier has 512 MB RAM). Intermediates
    are WAV so no AAC padding creeps into the timing.
 3. stitch_video() / mix_audio_dub(): duck the original audio during speech
-   (full volume in the gaps, so music and effects survive) and mix the dub
-   track on top. The video stream itself is copied, not re-encoded, when the
+   (full volume in the gaps, so music and effects survive, with short fades
+   instead of hard switches), bring the dub track to the original's loudness,
+   and mix it on top. The video stream itself is copied, not re-encoded, when the
    browser can play it as is, which keeps the creator's quality and is most
    of the CPU saved on a small server.
 
@@ -34,6 +37,12 @@ MAX_TEMPO = 2.0            # never speed a line up more than 2x
 MIX_BATCH_SIZE = 20        # TTS clips per FFmpeg pass
 DUCK_PRE_S = 0.1           # start ducking slightly before speech
 DUCK_POST_S = 0.25         # and release slightly after
+DUCK_FADE_S = 0.25         # the original fades down and back up over this long
+LINE_GAP_S = 0.15          # keep at least this much silence before the next line
+MAX_OVERRUN_S = 1.0        # a line may run this far past the original line's end
+DEFAULT_LOUDNESS_LUFS = -16.0                 # dub loudness when the original is silent
+LOUDNESS_RANGE_LUFS = (-24.0, -14.0)          # never match an original quieter or louder than this
+MAX_DUB_GAIN_DB = 20.0
 TRACK_SAMPLE_RATE = 24000  # edge-tts outputs 24 kHz mono
 PROCESS_TIMEOUT_S = 3600   # a stuck process is killed; a slow 0.1-CPU server needs the room
 DUCK_WINDOWS_PER_FILTER = 40  # see duck_filter()
@@ -82,6 +91,16 @@ class PlannedSegment:
     slot_s: float      # time the original speaker took
     audio_s: float     # length of the generated TTS clip
     tempo: float       # atempo factor applied (1.0 = untouched)
+    room_s: float = 0.0  # time the dub may use: slot plus the pause after it (0 = slot)
+
+    @property
+    def fit_s(self) -> float:
+        return max(self.room_s, self.slot_s)
+
+    @property
+    def needed_tempo(self) -> float:
+        """Speed-up this clip needs to fit its room (1.0 = it fits), before the cap."""
+        return self.audio_s / self.fit_s if self.fit_s > 0 and self.audio_s > self.fit_s else 1.0
 
     @property
     def placed_s(self) -> float:
@@ -232,19 +251,30 @@ class FFmpegService:
     # ── Dub construction ─────────────────────────────────────────────────────
 
     def plan_segments(self, audio_segments: List[dict]) -> List[PlannedSegment]:
-        """Timing plan for every TTS clip that exists on disk, sorted by start time."""
-        planned = []
+        """
+        Timing plan for every TTS clip that exists on disk, sorted by start time.
+        Each line may use the pause after it (see the module docstring) before
+        it is sped up.
+        """
+        lines = []
         for seg in audio_segments:
             path = seg.get("file_path")
             if not path or not os.path.exists(path):
                 continue
-            start = parse_timestamp(seg.get("start_time", 0))
+            start = max(parse_timestamp(seg.get("start_time", 0)), 0.0)
             end = parse_timestamp(seg.get("end_time", 0))
-            slot = max(end - start, 0.0)
-            audio = self.duration(path)
-            tempo = min(audio / slot, MAX_TEMPO) if slot > 0 and audio > slot else 1.0
-            planned.append(PlannedSegment(path, max(start, 0.0), slot, audio, tempo))
-        planned.sort(key=lambda p: p.start_s)
+            lines.append((start, max(end - start, 0.0), path))
+        lines.sort(key=lambda line: line[0])
+
+        planned = []
+        for i, (start, slot, path) in enumerate(lines):
+            limit = start + slot + MAX_OVERRUN_S
+            if i + 1 < len(lines):
+                limit = min(limit, lines[i + 1][0] - LINE_GAP_S)
+            room = max(slot, limit - start)
+            line = PlannedSegment(path, start, slot, self.duration(path), 1.0, room)
+            line.tempo = min(line.needed_tempo, MAX_TEMPO)
+            planned.append(line)
         return planned
 
     def _mix_batch(self, batch: List[PlannedSegment], output_path: str) -> None:
@@ -295,14 +325,19 @@ class FFmpegService:
     def duck_filter(planned: List[PlannedSegment], background_volume: float,
                     in_label: str = "0:a", out_label: str = "bg") -> str:
         """
-        Volume filters that lower the original audio only while dubbed speech plays.
+        Volume filters that lower the original audio while dubbed speech plays.
 
-        Overlapping windows are merged first, then split across chained volume
-        filters of at most DUCK_WINDOWS_PER_FILTER windows each: FFmpeg's
-        expression parser rejects a sum of more than about 90 terms
-        ("Cannot allocate memory" on FFmpeg 7.1), which a 10-minute video
-        easily reaches. The windows are disjoint, so at any moment at most
-        one filter ducks and the result equals one big expression.
+        Inside a window the original is at background_volume; it fades down
+        over DUCK_FADE_S before the window and back up over DUCK_FADE_S after.
+        Windows closer than two fades are merged, so fades never overlap and
+        at any moment at most one window is fading or ducked.
+
+        The windows are split across chained volume filters of at most
+        DUCK_WINDOWS_PER_FILTER each: FFmpeg's expression parser rejects a
+        single expression of about 90 windows ("Cannot allocate memory" on
+        FFmpeg 7.1), which a 10-minute video easily reaches. Because the
+        windows are disjoint, chaining gives the same result as one big
+        expression.
         """
         if not planned:
             return f"[{in_label}]anull[{out_label}]"
@@ -312,16 +347,56 @@ class FFmpegService:
         )
         merged = [list(windows[0])]
         for start, end in windows[1:]:
-            if start <= merged[-1][1]:
+            if start - merged[-1][1] < 2 * DUCK_FADE_S:
                 merged[-1][1] = max(merged[-1][1], end)
             else:
                 merged.append([start, end])
+        fade = DUCK_FADE_S
+        depth = 1.0 - background_volume
         filters = []
         for i in range(0, len(merged), DUCK_WINDOWS_PER_FILTER):
-            terms = "+".join(f"between(t,{start:.3f},{end:.3f})"
+            # 0 outside a window, 1 inside it, a straight ramp across each fade.
+            terms = "+".join(f"clip(min((t-{start - fade:.3f})/{fade},({end + fade:.3f}-t)/{fade}),0,1)"
                              for start, end in merged[i:i + DUCK_WINDOWS_PER_FILTER])
-            filters.append(f"volume='if(gt({terms},0),{background_volume},1)':eval=frame")
+            filters.append(f"volume='1-{depth:.3f}*({terms})':eval=frame")
         return f"[{in_label}]{','.join(filters)}[{out_label}]"
+
+    def loudness_lufs(self, path: str) -> Optional[float]:
+        """Integrated loudness of a file's first audio stream (EBU R128), or None."""
+        r = _run(["ffmpeg", "-nostats", "-i", path, "-map", "0:a:0", "-af", "ebur128", "-f", "null", "-"])
+        found = None
+        for line in r.stderr.splitlines():
+            if line.strip().startswith("I:") and "LUFS" in line:
+                try:
+                    found = float(line.split("I:")[1].split("LUFS")[0])
+                except ValueError:
+                    pass
+        return found
+
+    def dub_gain_db(self, original_path: Optional[str], track_path: str) -> float:
+        """
+        Gain that brings the dub track to the original's loudness, so the new
+        voice sits where the old one did: a quiet vlog stays quiet, a loud
+        one stays loud. Silent or unreadable originals fall back to
+        DEFAULT_LOUDNESS_LUFS.
+        """
+        dub = self.loudness_lufs(track_path)
+        if dub is None or dub < -60:
+            return 0.0
+        original = self.loudness_lufs(original_path) if original_path else None
+        low, high = LOUDNESS_RANGE_LUFS
+        target = DEFAULT_LOUDNESS_LUFS if original is None or original < -60 else min(max(original, low), high)
+        return max(-MAX_DUB_GAIN_DB, min(MAX_DUB_GAIN_DB, target - dub))
+
+    def mix_graph(self, planned: List[PlannedSegment], background_volume: float, dub_gain_db: float,
+                  has_original_audio: bool = True) -> str:
+        """Filter graph: inputs 0 (original) and 1 (dub track) -> [aout]."""
+        dub = f"[1:a]volume={dub_gain_db:.2f}dB[dub]"
+        limiter = "alimiter=limit=0.97:level=false"
+        if not has_original_audio:
+            return f"{dub};[dub]apad,{limiter}[aout]"
+        return (f"{dub};{self.duck_filter(planned, background_volume)};"
+                f"[bg][dub]amix=inputs=2:duration=first:normalize=0,{limiter}[aout]")
 
     def stitch_video(
         self,
@@ -352,11 +427,9 @@ class FFmpegService:
 
             duration = info["duration"]
             cmd = ["ffmpeg", "-y", "-i", video_path, "-i", track]
-            if info["audio_codec"]:
-                graph = (f"{self.duck_filter(planned, background_volume)};"
-                         f"[bg][1:a]amix=inputs=2:duration=first:normalize=0[aout]")
-            else:
-                graph = f"[1:a]apad[aout]"
+            has_audio = bool(info["audio_codec"])
+            gain = self.dub_gain_db(video_path if has_audio else None, track)
+            graph = self.mix_graph(planned, background_volume, gain, has_audio)
             if info.get("video_codec") in COPYABLE_VIDEO_CODECS:
                 video_args = ["-c:v", "copy"]
             else:
@@ -393,8 +466,7 @@ class FFmpegService:
                 raise RuntimeError("No audio segments provided")
             track = os.path.join(work_dir, "dub.wav")
             self.build_dub_track(planned, track)
-            graph = (f"{self.duck_filter(planned, background_volume)};"
-                     f"[bg][1:a]amix=inputs=2:duration=first:normalize=0[aout]")
+            graph = self.mix_graph(planned, background_volume, self.dub_gain_db(original_audio_path, track))
             r = _run(["ffmpeg", "-y", "-i", original_audio_path, "-i", track,
                       "-filter_complex", graph, "-map", "[aout]",
                       "-c:a", "aac", "-b:a", "160k", output_path])

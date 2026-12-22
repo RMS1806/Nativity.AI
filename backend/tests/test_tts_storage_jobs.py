@@ -36,7 +36,7 @@ def test_resolve_gender():
 def test_generate_segments_skips_empty_and_failed_lines(tmp_path, monkeypatch):
     calls = []
 
-    async def fake_synth(self, text, voice, path):
+    async def fake_synth(self, text, voice, path, rate=0, pitch="+0Hz"):
         calls.append((text, voice))
         if text == "boom":
             raise RuntimeError("tts down")
@@ -55,12 +55,46 @@ def test_generate_segments_skips_empty_and_failed_lines(tmp_path, monkeypatch):
     assert all(voice == "mr-IN-ManoharNeural" for _, voice in calls)
 
 
+def test_each_speaker_gets_a_voice_of_their_gender():
+    from services.tts_service import assign_voices
+    segments = [
+        {"speaker": "S1", "speaker_gender": "male"},
+        {"speaker": "S2", "speaker_gender": "female"},
+        {"speaker": "S3", "speaker_gender": "male"},
+        {"speaker": "S1", "speaker_gender": "male"},
+        {"speaker": "", "speaker_gender": "unknown"},          # falls back to the video default
+    ]
+    v = assign_voices(segments, "hindi", "female")
+    assert [c.voice for c in v] == ["hi-IN-MadhurNeural", "hi-IN-SwaraNeural", "hi-IN-MadhurNeural",
+                                    "hi-IN-MadhurNeural", "hi-IN-SwaraNeural"]
+    assert v[0].pitch == v[3].pitch == "+0Hz"                    # same speaker, same pitch
+    assert v[2].pitch != v[0].pitch                              # second man sounds different
+
+
+def test_revoice_replaces_only_on_success(tmp_path, monkeypatch):
+    from services.tts_service import AudioSegment
+
+    async def fake_synth(self, text, voice, path, rate=0, pitch="+0Hz"):
+        if text == "fails":
+            raise RuntimeError("tts down")
+        open(path, "w", encoding="utf-8").write(f"{text}|{rate}")
+
+    monkeypatch.setattr(TTSService, "synthesize", fake_synth)
+    a, b = str(tmp_path / "a.mp3"), str(tmp_path / "b.mp3")
+    open(a, "w").write("old a"); open(b, "w").write("old b")
+    clips = [AudioSegment("long line", a, "0", "1", index=0), AudioSegment("other", b, "2", "3", index=1)]
+    changed = asyncio.run(TTSService(str(tmp_path)).revoice(clips, {0: "short", 1: "fails"}, {0: 15}))
+    assert [c.index for c in changed] == [0]
+    assert open(a).read() == "short|15" and clips[0].text == "short" and clips[0].rate == 15
+    assert open(b).read() == "old b" and clips[1].text == "other"        # failure keeps the old clip
+
+
 def test_synthesize_retries_then_raises(tmp_path, monkeypatch):
     import services.tts_service as tts
     attempts = []
 
     class Broken:
-        def __init__(self, text, voice):
+        def __init__(self, text, voice, **kw):
             pass
 
         async def save(self, path):

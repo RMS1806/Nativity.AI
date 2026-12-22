@@ -301,8 +301,9 @@ def tts_tones(monkeypatch):
     """Replace edge-tts with local tones whose length grows with the text."""
     from services.tts_service import TTSService
 
-    async def fake_synthesize(self, text, voice, file_path):
-        make_tone(file_path, max(0.5, min(len(text) * 0.08, 6.0)))
+    async def fake_synthesize(self, text, voice, file_path, rate=0, pitch="+0Hz"):
+        seconds = max(0.5, min(len(text) * 0.08, 6.0)) / (1 + rate / 100)
+        make_tone(file_path, round(seconds, 2))
 
     monkeypatch.setattr(TTSService, "synthesize", fake_synthesize)
 

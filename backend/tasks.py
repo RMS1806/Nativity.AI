@@ -10,6 +10,7 @@ run in the API process, one at a time (Render's free tier has 512 MB RAM).
 
 import asyncio
 import glob
+import math
 import os
 import shutil
 import tempfile
@@ -25,11 +26,12 @@ from services.ffmpeg_service import ffmpeg_service, format_timestamp, parse_time
 from services.gemini_service import gemini_service
 from services.job_service import job_service
 from services.s3_service import s3_service
-from services.tts_service import TTSService, resolve_gender
+from services.tts_service import MAX_RATE_PERCENT, TTSService, resolve_gender
 
 CHUNK_THRESHOLD_S = 240.0     # longer videos are analyzed in chunks...
 CHUNK_TARGET_S = 240.0        # ...of about this length, cut at silences
 WHATSAPP_LIMIT_MB = 15
+SHORTEN_ABOVE = 1.15          # a line needing more than this speed-up is rewritten shorter first
 STALE_TEMP_DIR_S = 2 * 3600
 
 # One pipeline at a time: concurrent FFmpeg encodes would OOM the instance.
@@ -107,6 +109,10 @@ def _check_analysis(result: dict) -> dict:
         raise PipelineError(f"Gemini analysis failed: {result['error']}")
     if not result.get("segments"):
         raise PipelineError("No speech was found in this video.")
+    # Gemini answers in decimal seconds; store one format everywhere: 'MM:SS.ss'.
+    for seg in result["segments"]:
+        seg["start_time"] = format_timestamp(parse_timestamp(seg.get("start_time", 0)))
+        seg["end_time"] = format_timestamp(parse_timestamp(seg.get("end_time", 0)))
     return result
 
 
@@ -118,8 +124,56 @@ def _synthesize(job_id: str, analysis: dict, language: str, temp_dir: str) -> li
     ))
     if not clips:
         raise PipelineError("Voice generation failed for every line.")
+    _fit_clips(job_id, tts, clips, analysis["segments"], language)
     job_service.update(job_id, progress=70, message=f"Generated {len(clips)} voice clips")
+    return _clip_dicts(clips)
+
+
+def _clip_dicts(clips) -> list:
     return [{"file_path": c.file_path, "start_time": c.start_time, "end_time": c.end_time} for c in clips]
+
+
+def _fit_clips(job_id: str, tts: TTSService, clips: list, segments: list, language: str) -> None:
+    """
+    Make long lines fit their time without sounding rushed, in order of how
+    natural the result sounds:
+      1. a line may run into the pause after it (plan_segments' room);
+      2. a line that would still need more than SHORTEN_ABOVE is rewritten
+         shorter by Gemini (one request for all of them) and voiced again;
+         its script and subtitles follow the new wording;
+      3. what is left is voiced again up to MAX_RATE_PERCENT faster by the
+         voice itself;
+      4. only then does FFmpeg speed the audio up (stitch time, capped at 2x).
+    Any step that fails keeps the lines as they were.
+    """
+    def plan() -> dict:
+        by_path = {p.file_path: p for p in ffmpeg_service.plan_segments(_clip_dicts(clips))}
+        return {c.index: by_path[c.file_path] for c in clips if c.file_path in by_path}
+
+    planned = plan()
+    too_long = [c for c in clips if c.index in planned and planned[c.index].needed_tempo > SHORTEN_ABOVE]
+    if too_long:
+        job_service.update(job_id, message=f"Tightening {len(too_long)} long lines...")
+        shorter = gemini_service.shorten_lines(
+            [{"id": c.index, "text": c.text, "seconds_now": planned[c.index].audio_s,
+              "seconds_max": planned[c.index].fit_s} for c in too_long],
+            language,
+        )
+        if "error" in shorter:
+            print(f"[Job {job_id[:8]}] could not shorten lines, keeping them: {shorter['error']}")
+        elif shorter:
+            for clip in asyncio.run(tts.revoice(clips, shorter, {})):
+                segments[clip.index]["translated_text"] = clip.text
+            planned = plan()
+
+    rates = {}
+    for clip in clips:
+        line = planned.get(clip.index)
+        if line and line.needed_tempo > 1.0:
+            rates[clip.index] = min(MAX_RATE_PERCENT, 5 * math.ceil((line.needed_tempo - 1) * 100 / 5))
+    if rates:
+        asyncio.run(tts.revoice(clips, {}, rates))
+    print(f"[Job {job_id[:8]}] fitting: {len(too_long)} lines tightened, {len(rates)} voiced faster")
 
 
 def _words(segments: list) -> int:

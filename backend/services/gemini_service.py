@@ -203,6 +203,39 @@ class GeminiService:
             if uploaded is not None:
                 self._delete_file(uploaded)
 
+    def shorten_lines(self, lines: List[dict], target_language: str) -> dict:
+        """
+        Rewrite dub lines that are too long to say in their time.
+        lines: [{"id", "text", "seconds_now", "seconds_max"}].
+        Returns {id: shorter_text} (only lines that came back), or {"error": ...}.
+        """
+        if not self.is_configured():
+            return {"error": "Gemini API not configured. Set GOOGLE_API_KEY."}
+        if not lines:
+            return {}
+        lang = language_display(target_language)
+        items = [{"id": l["id"], "text": l["text"],
+                  "seconds_now": round(float(l["seconds_now"]), 1),
+                  "seconds_max": round(float(l["seconds_max"]), 1)} for l in lines]
+        prompt = f"""You are editing a {lang} dub script. Each line below takes "seconds_now" seconds to say at a natural pace, but the video only has "seconds_max" seconds for it.
+
+Rewrite each line in {lang} so it can be said naturally in seconds_max seconds: shorter by roughly the same proportion. Keep the meaning, the tone, names, numbers and technical terms. Drop filler and repetition first. Do not add anything. Do not switch language.
+
+Lines:
+{json.dumps(items, ensure_ascii=False)}
+
+Respond ONLY with a JSON object: {{"lines": [{{"id": <same id>, "text": "<shorter {lang} line>"}}]}}"""
+        try:
+            data = self._generate_json([prompt])
+        except GeminiError as err:
+            return {"error": str(err)}
+        wanted = {l["id"] for l in lines}
+        out = {}
+        for item in (data.get("lines", []) if isinstance(data, dict) else []):
+            if isinstance(item, dict) and item.get("id") in wanted and str(item.get("text") or "").strip():
+                out[item["id"]] = str(item["text"]).strip()
+        return out
+
     def generate_metadata(self, translated_text: str, target_language: str) -> dict:
         """YouTube title, description and tags written in the target language."""
         if not self.is_configured():
@@ -303,14 +336,16 @@ Analyze this media comprehensively and provide a JSON response with the followin
   "video_metadata": {{
     "duration_seconds": <total duration>,
     "detected_speakers": <number of unique speakers>,
+    "speakers": [{{"id": "<S1, S2, ...>", "gender": "<male|female>"}}],
     "content_type": "<educational|entertainment|promotional|informational>"
   }},
   "segments": [
     {{
       "id": <segment number>,
-      "start_time": "<MM:SS>",
-      "end_time": "<MM:SS>",
-      "speaker": "<speaker identifier>",
+      "start_time": <seconds from the start of this media, a number with 2 decimals, e.g. 83.40>,
+      "end_time": <seconds, a number with 2 decimals>,
+      "speaker": "<speaker id from the speakers list, e.g. S1>",
+      "speaker_gender": "<male|female>",
       "original_text": "<exact English speech>",
       "translated_text": "<{lang} translation>",
       "cultural_adaptation": {{
@@ -360,7 +395,8 @@ CRITICAL INSTRUCTIONS:
 3. Identify ALL text visible on screen (slides, signs, captions)
 4. Note any culturally sensitive imagery or gestures
 5. Preserve technical terms when translation would lose meaning
-6. Timestamps must be accurate: start_time is when the speaker starts the line, end_time when they finish. The dub is placed at these exact times.
+6. Timestamps must be accurate to a tenth of a second. Give start_time and end_time as decimal seconds from the start of this media (83.40, not "01:23"). start_time is the moment the speaker starts the line, end_time the moment they finish. The dub is placed at these exact times, so do not round to whole seconds.
+6b. SPEAKERS: give each distinct person an id (S1, S2, ...) and keep it for every line they say. Set speaker_gender from how the voice sounds, so the dub uses a matching voice.
 7. IMPORTANT: Populate the "cultural_analysis" array with EVERY cultural adaptation made, explaining the reasoning
 8. LENGTH-MATCH FOR DUBBING: Each segment is dubbed into the window between its start_time and end_time. Keep "translated_text" close to the ORIGINAL spoken duration of that segment: concise, natural phrasing a speaker could comfortably say in that many seconds. Drop filler words and avoid padding. When {lang} would naturally be longer than the English, tighten the wording. It is better to be slightly shorter than to overflow the window.
 

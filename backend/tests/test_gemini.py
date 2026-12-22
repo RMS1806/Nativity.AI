@@ -160,3 +160,22 @@ def test_prompt_mentions_language_and_context():
     assert "Tamil (தமிழ்)" in prompt
     assert "last words" in prompt
     assert "first_speech_offset" not in prompt
+
+
+def test_shorten_lines_keeps_only_valid_answers():
+    svc, client = service({"lines": [{"id": 3, "text": "छोटा"}, {"id": 99, "text": "not asked"},
+                                     {"id": 5, "text": "  "}]})
+    out = svc.shorten_lines([{"id": 3, "text": "बहुत लंबी पंक्ति", "seconds_now": 4.2, "seconds_max": 2.9},
+                             {"id": 5, "text": "दूसरी", "seconds_now": 3, "seconds_max": 2}], "hindi")
+    assert out == {3: "छोटा"}
+    assert client.models.calls == 1                       # one request for all lines
+
+
+def test_shorten_lines_reports_errors():
+    svc, _ = service(RuntimeError("400 bad request"))
+    assert "error" in svc.shorten_lines([{"id": 1, "text": "x", "seconds_now": 3, "seconds_max": 2}], "hindi")
+
+
+def test_analysis_prompt_asks_for_decimal_times_and_speakers():
+    prompt = build_analysis_prompt("hindi")
+    assert "decimal seconds" in prompt and "speaker_gender" in prompt

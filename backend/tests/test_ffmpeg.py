@@ -33,22 +33,43 @@ def test_duck_filter_covers_each_line_and_overflow():
     from services.ffmpeg_service import PlannedSegment
     plan = [PlannedSegment("a", 1.0, 2.0, 2.0, 1.0), PlannedSegment("b", 5.0, 1.0, 3.0, 2.0)]
     graph = FFmpegService.duck_filter(plan, 0.15)
-    assert "between(t,0.900,3.250)" in graph
-    # second line is 1.5s after the 2x cap, longer than its 1s slot: duck the whole 1.5s
-    assert "between(t,4.900,6.750)" in graph
+    # first line ducks 0.9-3.25, fading down from 0.65 and back up by 3.5
+    assert "(t-0.650)/0.25" in graph and "(3.500-t)/0.25" in graph
+    # second line is 1.5s after the 2x cap, longer than its 1s slot: duck the whole 1.5s (4.9-6.75)
+    assert "(t-4.650)/0.25" in graph and "(7.000-t)/0.25" in graph
+    assert "1-0.850*(" in graph                              # down to 15%
     assert FFmpegService.duck_filter([], 0.15) == "[0:a]anull[bg]"
 
 
 def test_duck_filter_stays_parseable_for_long_videos():
     """Regression: one expression with 150 windows fails on FFmpeg 7.1 (Render's image)."""
     from services.ffmpeg_service import PlannedSegment
-    plan = [PlannedSegment("x", i * 4.0, 3.5, 3.0, 1.0) for i in range(150)]
+    plan = [PlannedSegment("x", i * 6.0, 3.5, 3.0, 1.0) for i in range(150)]
     graph = FFmpegService.duck_filter(plan, 0.15)
     assert graph.count("volume=") == 4                      # 150 windows, 40 per filter
-    assert all(part.count("between(") <= 40 for part in graph.split("volume=")[1:])
-    # Overlapping windows merge into one.
+    assert all(part.count("clip(") <= 40 for part in graph.split("volume=")[1:])
+    # Windows that overlap, or sit closer than two fades, merge into one.
     overlap = [PlannedSegment("x", 1.0, 2.0, 2.0, 1.0), PlannedSegment("x", 3.1, 2.0, 2.0, 1.0)]
-    assert FFmpegService.duck_filter(overlap, 0.15).count("between(") == 1
+    assert FFmpegService.duck_filter(overlap, 0.15).count("clip(") == 1
+    close = [PlannedSegment("x", 1.0, 2.0, 2.0, 1.0), PlannedSegment("x", 3.6, 2.0, 2.0, 1.0)]
+    assert FFmpegService.duck_filter(close, 0.15).count("clip(") == 1
+
+
+@needs_ffmpeg
+def test_duck_fades_down_and_back_up(tmp_path):
+    """The original drops about 16.5 dB (to 15%) during speech, with a gradual fade, not a switch."""
+    import subprocess
+    from services.ffmpeg_service import PlannedSegment
+    tone = make_tone(str(tmp_path / "bed.wav"), 6.0, freq=300)
+    graph = FFmpegService.duck_filter([PlannedSegment("x", 2.1, 1.0, 1.0, 1.0)], 0.15)  # ducked 2.0-3.35
+    out = str(tmp_path / "ducked.wav")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", tone, "-filter_complex", graph, "-map", "[bg]", out], check=True)
+    full = mean_volume(out, 0.2, 1.0)
+    ducked = mean_volume(out, 2.2, 0.9)
+    mid_fade = mean_volume(out, 1.85, 0.05)          # halfway through the 1.75-2.0 fade
+    assert full - ducked == pytest.approx(16.5, abs=1.0)
+    assert ducked + 2 < mid_fade < full - 2
+    assert mean_volume(out, 4.0, 1.5) == pytest.approx(full, abs=0.5)   # back to full after
 
 
 @needs_ffmpeg
@@ -64,9 +85,22 @@ def test_plan_segments_tempo_and_overflow(tmp_path):
     ])
     assert [p.start_s for p in plan] == [0.0, 4.0, 10.0]           # sorted, missing file skipped
     assert plan[0].tempo == 1.0 and plan[0].overflow_s == 0.0        # short line untouched
-    assert plan[1].tempo == pytest.approx(1.5, abs=0.05)             # 3s into 2s
-    assert plan[2].tempo == MAX_TEMPO                                 # capped
-    assert plan[2].overflow_s == pytest.approx(1.0, abs=0.1)         # 6s/2 = 3s in a 2s slot
+    # 3s in a 2s slot, but the next line is at 10s: it runs 1s into the pause, no speed-up
+    assert plan[1].room_s == pytest.approx(3.0) and plan[1].tempo == 1.0
+    assert plan[2].tempo == MAX_TEMPO                                 # 6s into 3s of room: capped at 2x
+    assert plan[2].overflow_s == pytest.approx(1.0, abs=0.1)         # 3s placed in a 2s slot
+
+
+@needs_ffmpeg
+def test_plan_segments_stops_before_the_next_line(tmp_path):
+    long = make_tone(str(tmp_path / "long.mp3"), 3.0)
+    fits = make_tone(str(tmp_path / "fits.mp3"), 1.0)
+    plan = ff.plan_segments([
+        {"file_path": long, "start_time": "00:04", "end_time": "00:06"},
+        {"file_path": fits, "start_time": "00:06.5", "end_time": "00:07.5"},
+    ])
+    assert plan[0].room_s == pytest.approx(2.35)                     # up to 0.15s before the next line
+    assert plan[0].tempo == pytest.approx(3.0 / 2.35, abs=0.03)
 
 
 @needs_ffmpeg
@@ -110,8 +144,25 @@ def test_stitch_video_keeps_duration_and_mixes_dub(tmp_path):
     assert info["duration"] == pytest.approx(8.0, abs=0.15)
     # H.264 is copied untouched: same resolution, no re-encode.
     assert info["height"] == 360 and info["video_codec"] == "h264" and info["audio_codec"] == "aac"
-    # dub (loud) during speech, ducked background elsewhere is quieter
-    assert mean_volume(out, 3.2, 1.0) > mean_volume(out, 0.5, 1.5) + 3
+    assert mean_volume(out, 3.2, 1.0) > SILENT                       # the dub is in the mix
+
+
+@needs_ffmpeg
+def test_dub_is_brought_to_the_originals_loudness(tmp_path):
+    from tests.conftest import ffmpeg
+    def tone(name, gain_db):
+        path = str(tmp_path / name)
+        ffmpeg("-f", "lavfi", "-i", "sine=frequency=440:duration=4", "-af", f"volume={gain_db}dB", path)
+        return path
+    original = tone("orig.wav", 4)       # a normal level, inside the matching range
+    dub = tone("dub.wav", -8)
+    l_orig, l_dub = ff.loudness_lufs(original), ff.loudness_lufs(dub)
+    assert -24 < l_orig < -14 and l_dub < l_orig - 10
+    assert ff.dub_gain_db(original, dub) == pytest.approx(l_orig - l_dub, abs=0.1)
+    whisper = tone("whisper.wav", -20)   # an original quieter than -24 LUFS is matched at -24
+    assert ff.loudness_lufs(whisper) < -24
+    assert l_dub + ff.dub_gain_db(whisper, dub) == pytest.approx(-24.0, abs=0.1)
+    assert l_dub + ff.dub_gain_db(None, dub) == pytest.approx(-16.0, abs=0.1)   # no original: -16
 
 
 @needs_ffmpeg
