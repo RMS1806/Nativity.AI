@@ -19,11 +19,18 @@ import {
     Play,
     FileText,
     Trash2,
-    PartyPopper,
     Music,
     Scissors,
 } from 'lucide-react';
 import { useHistory, HistoryVideo, useAuthenticatedApi } from '@/lib/auth-api';
+import { errorMessage } from '@/lib/api';
+import type { LucideIcon } from 'lucide-react';
+
+interface YouTubeMetadata {
+    title: string;
+    description: string;
+    tags?: string[];
+}
 import { CulturalInsight, CulturalReportModal } from './CulturalReport';
 import VideoPreviewModal from './VideoPreviewModal';
 import { downloadSrt, Segment } from '@/lib/srt-utils';
@@ -151,7 +158,7 @@ function YouTubeMetadataModal({
     onClose: () => void;
     jobId: string;
 }) {
-    const [metadata, setMetadata] = useState<any>(null);
+    const [metadata, setMetadata] = useState<YouTubeMetadata | null>(null);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const api = useAuthenticatedApi();
@@ -161,9 +168,10 @@ function YouTubeMetadataModal({
         setError(null);
         try {
             const response = await api.post('/api/video/metadata', { job_id: jobId });
-            setMetadata(response.data);
-        } catch (err: any) {
-            setError(err.response?.data?.detail || 'Failed to generate metadata');
+            if (response.status === 200) setMetadata(response.data);
+            else setError(response.data?.detail || 'Failed to generate metadata');
+        } catch (err) {
+            setError(errorMessage(err, 'Failed to generate metadata'));
         } finally {
             setLoading(false);
         }
@@ -343,7 +351,7 @@ function DeleteConfirmModal({
 // ─── Action Button ─────────────────────────────────────────────────────
 function ActionButton({ onClick, icon: Icon, title, variant = 'default', disabled = false, href }: {
     onClick?: () => void;
-    icon: any;
+    icon: LucideIcon;
     title: string;
     variant?: 'default' | 'danger';
     disabled?: boolean;
@@ -484,7 +492,7 @@ function VideoRow({
                 style={{ backgroundColor: isAudioDub ? '#F3EDFF' : '#f4ede5' }}
                 onClick={() =>
                     !isAudioDub && video.status === 'complete' && video.output_url &&
-                    onOpenVideo({ output_url: video.output_url, input_url: video.input_url, fileName })
+                    onOpenVideo({ output_url: video.output_url, input_url: video.input_url ?? undefined, fileName })
                 }
             >
                 {isAudioDub ? (

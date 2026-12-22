@@ -31,7 +31,7 @@ function formatType(type: string): string {
     return type.charAt(0).toUpperCase() + type.slice(1);
 }
 
-function InsightCard({ insight, index }: { insight: CulturalInsight; index: number }) {
+function InsightCard({ insight }: { insight: CulturalInsight }) {
     const typeConfig = TYPE_ICONS[insight.type] || TYPE_ICONS.idiom;
     const Icon = typeConfig.icon;
 
@@ -56,11 +56,11 @@ function InsightCard({ insight, index }: { insight: CulturalInsight; index: numb
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                 <div className="bg-[#f4ede5] p-3 neo-border">
                     <p className="font-mono-label text-xs uppercase tracking-wider text-[#5c403d] mb-1">Original Context</p>
-                    <p className="text-[#1A1A1A] font-bold">"{insight.context}"</p>
+                    <p className="text-[#1A1A1A] font-bold">&ldquo;{insight.context}&rdquo;</p>
                 </div>
                 <div className="bg-[#BFFF00] p-3 neo-border" style={{ boxShadow: '2px 2px 0px 0px #1A1A1A' }}>
                     <p className="font-mono-label text-xs uppercase tracking-wider text-[#1A1A1A] mb-1">Adapted</p>
-                    <p className="text-[#1A1A1A] font-bold text-lg">"{insight.adaptation}"</p>
+                    <p className="text-[#1A1A1A] font-bold text-lg">&ldquo;{insight.adaptation}&rdquo;</p>
                 </div>
             </div>
 
@@ -83,7 +83,7 @@ function EmptyInsights() {
             </div>
             <h3 className="text-xl font-bold font-headline text-[#1A1A1A] mb-2">No Cultural Adaptations</h3>
             <p className="text-[#5c403d] font-mono-label">
-                This video didn't require any significant cultural adaptations.
+                This video didn&apos;t require any significant cultural adaptations.
             </p>
         </div>
     );
@@ -118,7 +118,7 @@ export function CulturalReport({ insights, language }: CulturalReportProps) {
             {/* Insights list */}
             <div className="space-y-6">
                 {insights.map((insight, index) => (
-                    <InsightCard key={index} insight={insight} index={index} />
+                    <InsightCard key={index} insight={insight} />
                 ))}
             </div>
         </div>

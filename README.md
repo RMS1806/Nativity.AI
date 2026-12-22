@@ -1,88 +1,67 @@
-# 🇮🇳 Nativity.ai
+# Nativity.ai
 
-> **"Hyper-localizing the internet for Bharat, one video at a time."**
+AI dubbing for Indian languages. Upload a video; Gemini transcribes it and transcreates the speech
+(adapting idioms rather than translating word for word), edge-tts voices each line, and FFmpeg fits
+every line into the speaker's original timing over the ducked original audio.
 
-Nativity.ai is an AI-powered media pipeline that automatically localizes video content for Indian audiences. It doesn't just translate words—it **adapts context**, creating culturally relevant versions of educational and entertainment content in Hindi, Tamil, Bengali, and more.
+Outputs: a dubbed video, a WhatsApp-sized copy, a dub-only audio track (for YouTube's multi-language
+audio), subtitles, cultural notes, YouTube metadata, and Shorts cut from the video.
 
----
-
-## 🏗️ Project Structure
+## Layout
 
 ```
-/nativity-ai
-├── /backend          # FastAPI Python backend (Celery Worker + Web API)
-├── /frontend         # Next.js 14 frontend (Clerk Auth)
-└── /render.yaml      # Render deployment configuration
+backend/                FastAPI API (deployed on Render from the root Dockerfile)
+  main.py               app, CORS, health
+  routes/video.py       upload URL, start jobs, job status, history, delete
+  routes/shorts.py      generate / list / delete Shorts
+  tasks.py              the pipelines (run in-process, one at a time)
+  services/
+    gemini_service.py   analysis + transcreation, metadata, Shorts suggestions
+    tts_service.py      edge-tts voices
+    ffmpeg_service.py   timing plan, dub track, stitching, cutting
+    s3_service.py       Cloudflare R2 storage
+    db_service.py       Postgres (Supabase)
+    job_service.py      job lifecycle, heartbeat, stale-job detection
+  config.py             settings + the supported languages (one place)
+  scripts/schema.sql    database schema (apply with scripts/setup_postgres.py)
+  tests/                pytest suite
+frontend/               Next.js 16 + Clerk (deployed on Vercel)
 ```
 
----
+## Run locally
 
-## ✅ Prerequisites
+Backend (needs Python 3.10+ and FFmpeg on PATH):
 
-Before you begin, ensure you have the following installed:
-
-- [ ] **Python 3.10+** — [Download](https://www.python.org/downloads/)
-- [ ] **Node.js 18+** — [Download](https://nodejs.org/)
-- [ ] **Docker & Docker Compose** (for local services)
-- [ ] **FFmpeg** — [Download](https://ffmpeg.org/download.html)
-
----
-
-### Services Used (Free Tier)
-- **Compute:** Render.com
-- **Database:** Supabase PostgreSQL
-- **Storage:** Cloudflare R2
-- **Queue/Cache:** Upstash Redis
-- **Auth:** Clerk
-- **AI:** Google Gemini 2.0 Flash
-
-### Environment Variables
-Copy `.env.example` to `.env` and fill in your credentials.
-
-### Run Locally (Docker Compose - Recommended)
-This spins up the Redis broker, FastAPI backend, Celery worker, and Next.js frontend all at once.
-```bash
-docker-compose up --build
-```
-
-### Run Locally (Manual)
-
-**1. Start Redis** (Requires Redis running locally on port 6379)
-
-**2. Backend + Worker**
-```bash
+```powershell
 cd backend
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-
-# Terminal 1: Start API
-uvicorn main:app --reload
-
-# Terminal 2: Start Celery Worker
-python start_worker.py
+python -m venv .venv
+.venv\Scripts\pip install -r requirements-dev.txt
+copy ..\.env.example .env      # then fill in the keys
+.venv\Scripts\python -m uvicorn main:app --reload --port 8000
 ```
 
-**3. Frontend**
-```bash
+Frontend:
+
+```powershell
 cd frontend
-npm install
+npm ci
+# frontend/.env.local: NEXT_PUBLIC_API_URL, NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY, CLERK_SECRET_KEY
 npm run dev
 ```
 
----
+## Tests
 
-## 🔑 Environment Variables
-
-Copy `.env.example` to `.env` and fill in your credentials:
-
-```bash
-cp .env.example .env
+```powershell
+.\run-tests.ps1           # quick: backend logic + API, frontend tests, typecheck, lint
+.\run-tests.ps1 -Media    # plus FFmpeg/pipeline tests on generated media
+.\run-tests.ps1 -Full     # everything, including slow tests and a production build
 ```
 
----
+Backend tests fake Gemini, edge-tts, R2 and Postgres, but run real FFmpeg on media they generate,
+so dub timing, stitching and cutting are tested for real. Run a single file with
+`backend\.venv\Scripts\python -m pytest tests\test_api.py`.
 
+## Configuration
 
-## 📄 License
-
-MIT License 
+See `.env.example`. Required on Render: `GOOGLE_API_KEY`, `R2_*` (the bucket needs a public URL),
+`DATABASE_URL`, `CLERK_ISSUER_URL`, `CORS_ORIGINS`. Optional: `GEMINI_MODEL` (default `gemini-2.5-flash`).

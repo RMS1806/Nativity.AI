@@ -2,82 +2,33 @@
 
 import { useAuth } from '@clerk/nextjs';
 import axios, { AxiosInstance, InternalAxiosRequestConfig } from 'axios';
-import { useEffect, useMemo, useRef, useState, useCallback } from 'react';
-
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { API_BASE_URL } from './api';
 
 /**
- * Creates an authenticated Axios instance that includes the Clerk JWT token
- * in the Authorization header for all requests.
- * 
- * Usage:
- * ```tsx
- * function MyComponent() {
- *   const api = useAuthenticatedApi();
- *   
- *   const fetchData = async () => {
- *     const response = await api.get('/api/video/history');
- *     return response.data;
- *   };
- * }
- * ```
+ * Axios instance that attaches a fresh Clerk session token to every request.
+ * Non-2xx responses resolve (they don't throw), so callers check `response.status`.
  */
 export function useAuthenticatedApi(): AxiosInstance {
-    const { getToken, isSignedIn } = useAuth();
-    const tokenRef = useRef<string | null>(null);
+    const { getToken } = useAuth();
 
-    // Create a base axios instance
-    const api = useMemo(() => {
+    return useMemo(() => {
         const instance = axios.create({
             baseURL: API_BASE_URL,
-            headers: {
-                'Content-Type': 'application/json',
-            },
+            headers: { 'Content-Type': 'application/json' },
             validateStatus: (status) => status >= 200 && status < 600,
         });
-
-        // Request interceptor to add Authorization header
         instance.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
-            console.log('Authenticated API - Calling Backend at:', API_BASE_URL);
-
-            // Get fresh token for each request
             try {
                 const token = await getToken();
-                if (token) {
-                    config.headers.Authorization = `Bearer ${token}`;
-                    console.log('Auth token attached to request');
-                } else {
-                    console.log('No auth token available');
-                }
+                if (token) config.headers.Authorization = `Bearer ${token}`;
             } catch (error) {
                 console.error('Failed to get auth token:', error);
             }
-
             return config;
         });
-
         return instance;
     }, [getToken]);
-
-    return api;
-}
-
-/**
- * Hook to get just the current token (useful for custom fetch calls)
- */
-export function useAuthToken() {
-    const { getToken, isSignedIn } = useAuth();
-
-    const fetchToken = async (): Promise<string | null> => {
-        if (!isSignedIn) return null;
-        try {
-            return await getToken();
-        } catch {
-            return null;
-        }
-    };
-
-    return { getToken: fetchToken, isSignedIn };
 }
 
 /**
@@ -90,17 +41,16 @@ export interface HistoryVideo {
     input_file: string;
     status: string;
     created_at: string;
-    output_url?: string;
-    dub_audio_url?: string;
-    dub_audio_s3_key?: string;
-    input_url?: string;
-    subtitle_url?: string;
-    whatsapp_url?: string;
-    file_size_mb?: number;
+    output_url?: string | null;
+    dub_audio_url?: string | null;
+    input_url?: string | null;
+    subtitle_url?: string | null;
+    whatsapp_url?: string | null;
+    file_size_mb?: number | null;
     segments_count?: number;
     words_localized?: number;
-    short_id?: string;
-    draft_segments?: any[];
+    message?: string;
+    error_message?: string | null;
     cultural_report?: {
         idioms_adapted?: number;
         cultural_notes?: string[];
@@ -171,8 +121,8 @@ export function useHistory() {
             } else {
                 setError(response.data?.detail || 'Failed to fetch history');
             }
-        } catch (err: any) {
-            setError(err.message || 'Failed to fetch history');
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Failed to fetch history');
         } finally {
             setLoading(false);
         }
@@ -185,6 +135,3 @@ export function useHistory() {
 
     return { data, loading, error, refetch: fetchHistory };
 }
-
-// Re-export non-authenticated functions for backwards compatibility
-export { getUploadUrl, uploadToS3, getLanguages, healthCheck, getConfigStatus } from './api';

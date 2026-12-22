@@ -6,14 +6,11 @@ import {
     Download,
     MessageSquare,
     Sparkles,
-    Play,
     CheckCircle2,
-    Globe,
-    Smartphone,
     Share2,
     Music
 } from 'lucide-react';
-import { LocalizationJob, CulturalReport } from '@/types';
+import { LocalizationJob } from '@/types';
 import { CulturalReportModal } from './CulturalReport';
 import { downloadSrt } from '@/lib/srt-utils';
 
@@ -191,7 +188,7 @@ export default function ResultCard({ job }: ResultCardProps) {
                     >
                         <div className="flex items-center gap-2 font-mono-label text-[#5c403d] mb-3 uppercase tracking-wider text-xs">
                             <MessageSquare className="w-4 h-4" />
-                            Gemini's Notes
+                            Gemini&apos;s Notes
                         </div>
                         <p className="text-[#1A1A1A]">{culturalReport.notes}</p>
                     </motion.div>
@@ -238,7 +235,7 @@ export default function ResultCard({ job }: ResultCardProps) {
             <CulturalReportModal
                 isOpen={isReportOpen}
                 onClose={() => setIsReportOpen(false)}
-                insights={(results?.analysis as any)?.cultural_analysis || []}
+                insights={results?.analysis?.cultural_analysis || []}
                 language={job.target_language}
             />
         </div>

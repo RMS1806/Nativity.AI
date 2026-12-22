@@ -1,6 +1,5 @@
 'use client';
 
-import { useState } from 'react';
 import { motion } from 'framer-motion';
 import { Check } from 'lucide-react';
 import { Language } from '@/types';
@@ -54,15 +53,4 @@ export default function LanguageSelector({
             })}
         </div>
     );
-}
-
-function getLanguageFlag(code: string): string {
-    const flags: Record<string, string> = {
-        hindi: '🇮🇳',
-        tamil: '🇮🇳',
-        bengali: '🇮🇳',
-        telugu: '🇮🇳',
-        marathi: '🇮🇳',
-    };
-    return flags[code] || '🌐';
 }

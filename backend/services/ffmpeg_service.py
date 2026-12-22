@@ -1,967 +1,387 @@
 """
-FFmpeg Service for Nativity.ai
-Handles video processing, audio stitching, and optimization
+FFmpeg service: probing, cutting, and building the dubbed audio.
 
-Uses ffmpeg-python for programmatic control of FFmpeg
+How a dub is built
+------------------
+1. plan_segments(): for every TTS clip, work out where it starts (its
+   segment's start_time) and how much to speed it up (atempo) so it fits its
+   time slot, capped at MAX_TEMPO.
+2. build_dub_track(): place every clip at its absolute start time on one
+   silent timeline. Clips are mixed in batches of MIX_BATCH_SIZE so each FFmpeg
+   filter graph stays small (Render's free tier has 512 MB RAM). Intermediates
+   are WAV so no AAC padding creeps into the timing.
+3. stitch_video() / mix_audio_dub(): duck the original audio during speech
+   (full volume in the gaps, so music and effects survive) and mix the dub
+   track on top.
 """
 
-import ffmpeg
-import math
-import subprocess
+import json
 import os
 import shutil
+import subprocess
 import tempfile
-from typing import List, Optional, Tuple
 from dataclasses import dataclass
+from fractions import Fraction
+from typing import List, Optional
 
-# Chunked FFmpeg constants — keeps peak RAM low on Render free tier
-_BATCH_THRESHOLD = 20   # above this many segments, use chunked mode
-_CHUNK_WINDOW_S  = 90.0 # seconds per rendering window in chunked mode
-_MIX_BATCH_SIZE  = 20   # max TTS inputs per audio-dub FFmpeg pass
+MAX_TEMPO = 2.0            # never speed a line up more than 2x
+MIX_BATCH_SIZE = 20        # TTS clips per FFmpeg pass
+DUCK_PRE_S = 0.1           # start ducking slightly before speech
+DUCK_POST_S = 0.25         # and release slightly after
+TRACK_SAMPLE_RATE = 24000  # edge-tts outputs 24 kHz mono
+PROCESS_TIMEOUT_S = 900
+
+
+def parse_timestamp(value) -> float:
+    """Seconds from a number or an 'SS', 'MM:SS' or 'HH:MM:SS' string (fractions allowed)."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    try:
+        parts = [float(p) for p in str(value).strip().split(":")]
+    except (ValueError, AttributeError):
+        return 0.0
+    if len(parts) == 1:
+        return parts[0]
+    if len(parts) == 2:
+        return parts[0] * 60 + parts[1]
+    if len(parts) == 3:
+        return parts[0] * 3600 + parts[1] * 60 + parts[2]
+    return 0.0
+
+
+def format_timestamp(seconds: float) -> str:
+    """Seconds -> 'MM:SS.ss' (minutes may exceed 59), the format segments use."""
+    seconds = max(0.0, seconds)
+    minutes, secs = divmod(seconds, 60)
+    return f"{int(minutes):02d}:{secs:05.2f}"
 
 
 @dataclass
 class ProcessingResult:
-    """Result of video processing operation"""
     success: bool
     output_path: Optional[str]
-    file_size_mb: float
-    duration_seconds: float
+    file_size_mb: float = 0.0
+    duration_seconds: float = 0.0
     error: Optional[str] = None
 
 
+@dataclass
+class PlannedSegment:
+    file_path: str
+    start_s: float
+    slot_s: float      # time the original speaker took
+    audio_s: float     # length of the generated TTS clip
+    tempo: float       # atempo factor applied (1.0 = untouched)
+
+    @property
+    def placed_s(self) -> float:
+        """Length of the clip after speed-up."""
+        return self.audio_s / self.tempo if self.tempo else self.audio_s
+
+    @property
+    def overflow_s(self) -> float:
+        """How far the line still runs past its slot (0 if it fits)."""
+        return max(0.0, self.placed_s - self.slot_s) if self.slot_s > 0 else 0.0
+
+
+def _run(cmd: List[str], timeout: int = PROCESS_TIMEOUT_S) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
 class FFmpegService:
-    """
-    Service for video processing using FFmpeg
-    Handles audio replacement, optimization, and low-bandwidth encoding
-    """
-    
+
     def __init__(self):
-        self.ffmpeg_available = self._check_ffmpeg()
-    
-    def _check_ffmpeg(self) -> bool:
-        """Check if FFmpeg is installed and available"""
-        try:
-            result = subprocess.run(
-                ["ffmpeg", "-version"],
-                capture_output=True,
-                text=True
-            )
-            return result.returncode == 0
-        except FileNotFoundError:
-            return False
-    
+        self.ffmpeg_available = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
+
     def is_available(self) -> bool:
-        """Check if FFmpeg is available for use"""
         return self.ffmpeg_available
 
-    @staticmethod
-    def _parse_timestamp(val) -> float:
-        """Convert a timestamp to float seconds.
+    # ── Probing ──────────────────────────────────────────────────────────────
 
-        Accepts numbers (already seconds) or strings like 'SS', 'MM:SS',
-        or 'HH:MM:SS' (Gemini returns 'MM:SS').
+    def probe(self, source: str) -> dict:
         """
-        if isinstance(val, (int, float)):
-            return float(val)
+        Duration, size and codecs of a local file or URL (reads headers only).
+        Returns {"error": ...} if ffprobe fails.
+        """
         try:
-            parts = [float(p) for p in str(val).strip().split(":")]
-        except (ValueError, AttributeError):
-            return 0.0
-        if len(parts) == 1:
-            return parts[0]
-        if len(parts) == 2:
-            return parts[0] * 60 + parts[1]
-        if len(parts) == 3:
-            return parts[0] * 3600 + parts[1] * 60 + parts[2]
-        return 0.0
+            r = _run(["ffprobe", "-v", "error", "-print_format", "json",
+                      "-show_format", "-show_streams", source], timeout=60)
+        except Exception as err:
+            return {"error": str(err)}
+        if r.returncode != 0:
+            return {"error": r.stderr.strip()[-500:] or "ffprobe failed"}
+        data = json.loads(r.stdout or "{}")
+        fmt = data.get("format", {})
+        video = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
+        audio = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), None)
+        fps = 0.0
+        if video and video.get("r_frame_rate"):
+            try:
+                fps = float(Fraction(video["r_frame_rate"]))
+            except (ValueError, ZeroDivisionError):
+                fps = 0.0
+        size = int(fmt.get("size", 0) or 0)
+        return {
+            "duration": float(fmt.get("duration", 0) or 0),
+            "size_mb": size / (1024 * 1024),
+            "video_codec": video.get("codec_name") if video else None,
+            "audio_codec": audio.get("codec_name") if audio else None,
+            "width": video.get("width") if video else None,
+            "height": video.get("height") if video else None,
+            "fps": fps,
+        }
 
-    def _get_audio_duration_seconds(self, path: str) -> float:
-        """Return the duration of an audio file in seconds (0.0 on failure)."""
-        try:
-            probe = ffmpeg.probe(path)
-            return float(probe['format'].get('duration', 0.0))
-        except Exception:
-            return 0.0
+    def duration(self, path: str) -> float:
+        info = self.probe(path)
+        return 0.0 if "error" in info else info["duration"]
 
-    def get_video_info(self, video_path: str) -> dict:
+    # ── Extraction and cutting ───────────────────────────────────────────────
+
+    def extract_audio(self, source: str, output_path: str, for_analysis: bool = False) -> bool:
         """
-        Get video metadata using ffprobe
-        
-        Args:
-            video_path: Path to video file
-        
-        Returns:
-            dict with duration, resolution, codec info
+        Pull the audio track out of a video file or URL.
+        for_analysis=True: 16 kHz mono (small upload for Gemini).
+        for_analysis=False: 44.1 kHz stereo 160k AAC (used as the mix background).
         """
-        if not self.ffmpeg_available:
-            return {"error": "FFmpeg not installed"}
-        
-        try:
-            probe = ffmpeg.probe(video_path)
-            
-            video_stream = next(
-                (s for s in probe['streams'] if s['codec_type'] == 'video'),
-                None
-            )
-            audio_stream = next(
-                (s for s in probe['streams'] if s['codec_type'] == 'audio'),
-                None
-            )
-            
-            return {
-                "duration": float(probe['format'].get('duration', 0)),
-                "size_bytes": int(probe['format'].get('size', 0)),
-                "size_mb": int(probe['format'].get('size', 0)) / (1024 * 1024),
-                "format": probe['format'].get('format_name'),
-                "video": {
-                    "codec": video_stream.get('codec_name') if video_stream else None,
-                    "width": video_stream.get('width') if video_stream else None,
-                    "height": video_stream.get('height') if video_stream else None,
-                    "fps": eval(video_stream.get('r_frame_rate', '0/1')) if video_stream else 0
-                },
-                "audio": {
-                    "codec": audio_stream.get('codec_name') if audio_stream else None,
-                    "sample_rate": audio_stream.get('sample_rate') if audio_stream else None,
-                    "channels": audio_stream.get('channels') if audio_stream else None
-                }
-            }
-        except Exception as e:
-            return {"error": str(e)}
-    
-    def mute_video(self, input_path: str, output_path: str) -> ProcessingResult:
-        """
-        Remove audio track from video
-        
-        Args:
-            input_path: Path to input video
-            output_path: Path to save muted video
-        
-        Returns:
-            ProcessingResult with status
-        """
-        if not self.ffmpeg_available:
-            return ProcessingResult(
-                success=False,
-                output_path=None,
-                file_size_mb=0,
-                duration_seconds=0,
-                error="FFmpeg not installed"
-            )
-        
-        try:
-            (
-                ffmpeg
-                .input(input_path)
-                .output(output_path, an=None, vcodec='copy')
-                .overwrite_output()
-                .run(capture_stdout=True, capture_stderr=True)
-            )
-            
-            info = self.get_video_info(output_path)
-            return ProcessingResult(
-                success=True,
-                output_path=output_path,
-                file_size_mb=info.get('size_mb', 0),
-                duration_seconds=info.get('duration', 0)
-            )
-        except ffmpeg.Error as e:
-            return ProcessingResult(
-                success=False,
-                output_path=None,
-                file_size_mb=0,
-                duration_seconds=0,
-                error=e.stderr.decode() if e.stderr else str(e)
-            )
-    
-    def concatenate_audio_segments(
-        self,
-        audio_files: List[str],
-        output_path: str,
-        gaps: Optional[List[float]] = None
-    ) -> ProcessingResult:
-        """
-        Concatenate multiple audio files with optional gaps
-        
-        Args:
-            audio_files: List of paths to audio files
-            output_path: Path to save concatenated audio
-            gaps: Optional list of gap durations (seconds) between segments
-        
-        Returns:
-            ProcessingResult with status
-        """
-        if not self.ffmpeg_available:
-            return ProcessingResult(
-                success=False,
-                output_path=None,
-                file_size_mb=0,
-                duration_seconds=0,
-                error="FFmpeg not installed"
-            )
-        
-        if not audio_files:
-            return ProcessingResult(
-                success=False,
-                output_path=None,
-                file_size_mb=0,
-                duration_seconds=0,
-                error="No audio files provided"
-            )
-        
-        try:
-            # Create concat file for FFmpeg
-            temp_dir = tempfile.mkdtemp()
-            concat_file = os.path.join(temp_dir, "concat.txt")
-            
-            with open(concat_file, 'w') as f:
-                for audio_path in audio_files:
-                    # Escape single quotes in path
-                    escaped_path = audio_path.replace("'", "'\\''")
-                    f.write(f"file '{escaped_path}'\n")
-            
-            # Concatenate using FFmpeg
-            (
-                ffmpeg
-                .input(concat_file, format='concat', safe=0)
-                .output(output_path, acodec='libmp3lame', audio_bitrate='128k')
-                .overwrite_output()
-                .run(capture_stdout=True, capture_stderr=True)
-            )
-            
-            # Cleanup
-            shutil.rmtree(temp_dir)
-            
-            # Get output info
-            file_size = os.path.getsize(output_path) / (1024 * 1024)
-            
-            return ProcessingResult(
-                success=True,
-                output_path=output_path,
-                file_size_mb=file_size,
-                duration_seconds=0  # Would need ffprobe for audio duration
-            )
-        except Exception as e:
-            return ProcessingResult(
-                success=False,
-                output_path=None,
-                file_size_mb=0,
-                duration_seconds=0,
-                error=str(e)
-            )
-    
-    def stitch_video(
-        self,
-        original_video_path: str,
-        audio_segments: List[dict],
-        output_path: str,
-        optimize_for_mobile: bool = True,
-        background_volume: float = 0.15,
-        tts_volume: float = 1.0,
-        tts_delay_seconds: float = 0.0
-    ) -> ProcessingResult:
-        """
-        Mix original video audio (background) with generated TTS audio.
-
-        Routes to single-pass mode (≤ _BATCH_THRESHOLD segments) or chunked
-        mode (> _BATCH_THRESHOLD segments) to keep peak RAM predictable on
-        Render free tier.
-        """
-        if not self.ffmpeg_available:
-            return ProcessingResult(
-                success=False, output_path=None, file_size_mb=0,
-                duration_seconds=0,
-                error="FFmpeg not installed. Please install FFmpeg: https://ffmpeg.org/download.html"
-            )
-
-        try:
-            video_info = self.get_video_info(original_video_path)
-            if "error" in video_info:
-                raise Exception(f"Cannot read video: {video_info['error']}")
-
-            video_duration = video_info['duration']
-            has_original_audio = video_info.get('audio', {}).get('codec') is not None
-            print(f"Original video has audio: {has_original_audio}")
-
-            valid_segments = [
-                s for s in audio_segments
-                if s.get('file_path') and os.path.exists(s.get('file_path'))
-            ]
-            if not valid_segments:
-                raise Exception("No audio segments provided")
-
-            mode = "chunked" if len(valid_segments) > _BATCH_THRESHOLD else "single-pass"
-            print(f"Stitch: {len(valid_segments)} segments → {mode} mode")
-
-            if mode == "chunked":
-                return self._stitch_chunked(
-                    original_video_path=original_video_path,
-                    valid_segments=valid_segments,
-                    output_path=output_path,
-                    video_duration=video_duration,
-                    has_original_audio=has_original_audio,
-                    optimize_for_mobile=optimize_for_mobile,
-                    background_volume=background_volume,
-                    tts_volume=tts_volume,
-                )
-            else:
-                return self._stitch_single_pass(
-                    original_video_path=original_video_path,
-                    valid_segments=valid_segments,
-                    output_path=output_path,
-                    video_duration=video_duration,
-                    has_original_audio=has_original_audio,
-                    optimize_for_mobile=optimize_for_mobile,
-                    background_volume=background_volume,
-                    tts_volume=tts_volume,
-                )
-
-        except ffmpeg.Error as e:
-            return ProcessingResult(
-                success=False, output_path=None, file_size_mb=0, duration_seconds=0,
-                error=f"FFmpeg error: {e.stderr.decode() if e.stderr else str(e)}"
-            )
-        except Exception as e:
-            return ProcessingResult(
-                success=False, output_path=None, file_size_mb=0,
-                duration_seconds=0, error=str(e)
-            )
-
-    def _build_duck_filter(self, segments: list, background_volume: float,
-                           in_label: str = "0:a", out_label: str = "bg") -> str:
-        """
-        Build a time-varying volume filter that ducks the original audio only
-        during speech segments. Full volume in gaps → natural game/music sound;
-        ducked to background_volume during TTS speech → dub is clear.
-        A 0.1s pre-buffer and 0.25s post-buffer smooth the transitions.
-        """
-        if not segments:
-            return f"[{in_label}]volume=1.0[{out_label}]"
-
-        duck_parts = []
-        for seg in segments:
-            s = max(0.0, self._parse_timestamp(seg.get('start_time', 0)) - 0.1)
-            e = self._parse_timestamp(seg.get('end_time', 0)) + 0.25
-            duck_parts.append(f"between(t,{s:.3f},{e:.3f})")
-
-        duck_expr = "+".join(duck_parts)
-        vol_expr = f"if(gt({duck_expr},0),{background_volume},1.0)"
-        return f"[{in_label}]volume='{vol_expr}':eval=frame[{out_label}]"
-
-    def _stitch_single_pass(
-        self, original_video_path, valid_segments, output_path,
-        video_duration, has_original_audio, optimize_for_mobile,
-        background_volume, tts_volume
-    ) -> ProcessingResult:
-        """Single filter_complex pass — used when segment count is small."""
-        MAX_TEMPO = 2.0
-        inputs = ["-i", original_video_path]
-        filter_parts = []
-        seg_labels = []
-
-        for idx, seg in enumerate(valid_segments):
-            file_path = seg['file_path']
-            start_s = self._parse_timestamp(seg.get('start_time', 0))
-            end_s = self._parse_timestamp(seg.get('end_time', 0))
-            slot_s = max(end_s - start_s, 0.0)
-            gen_s = self._get_audio_duration_seconds(file_path)
-
-            tempo = 1.0
-            if slot_s > 0 and gen_s > slot_s:
-                tempo = min(gen_s / slot_s, MAX_TEMPO)
-
-            input_index = idx + 1
-            inputs += ["-i", file_path]
-            delay_ms = max(int(round(start_s * 1000)), 0)
-            label = f"s{input_index}"
-            filter_parts.append(
-                f"[{input_index}:a]volume={tts_volume},atempo={tempo:.4f},"
-                f"adelay={delay_ms}|{delay_ms}[{label}]"
-            )
-            seg_labels.append(f"[{label}]")
-
-        print(f"Time-aligning {len(valid_segments)} segments (max {MAX_TEMPO}x)")
-
-        mix_inputs = list(seg_labels)
-        if has_original_audio:
-            filter_parts.append(self._build_duck_filter(valid_segments, background_volume))
-            mix_inputs.append("[bg]")
-
-        if len(mix_inputs) > 1:
-            filter_parts.append(
-                f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:"
-                f"duration=longest:normalize=0[mixed]"
-            )
-            mixed_label = "[mixed]"
-        else:
-            mixed_label = mix_inputs[0]
-
-        filter_parts.append(
-            f"{mixed_label}atrim=0:{video_duration:.3f},asetpts=PTS-STARTPTS[aout]"
-        )
-
-        cmd = ["ffmpeg", "-y"] + inputs + [
-            "-filter_complex", ";".join(filter_parts),
-            "-map", "0:v", "-map", "[aout]",
-        ]
-        if optimize_for_mobile:
-            # ultrafast on all durations — keeps peak RAM well below Render's 512MB limit.
-            # Quality gap vs fast is negligible at 480p/crf28; RAM savings are ~100-150MB.
-            preset = "ultrafast"
-            cmd += ["-c:v", "libx264", "-preset", preset, "-crf", "28",
-                    "-threads", "1",
-                    "-vf", "scale=-2:480", "-movflags", "+faststart"]
-        else:
-            cmd += ["-c:v", "copy"]
-        cmd += ["-c:a", "aac", "-b:a", "128k", output_path]
-
-        print(f"Running FFmpeg (single-pass, preset={preset if optimize_for_mobile else 'copy'}, dur={video_duration:.0f}s)...")
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-        if result.returncode != 0:
-            raise Exception(f"FFmpeg stitching failed: {result.stderr[-2000:]}")
-
-        info = self.get_video_info(output_path)
-        return ProcessingResult(
-            success=True, output_path=output_path,
-            file_size_mb=info.get('size_mb', 0),
-            duration_seconds=info.get('duration', 0)
-        )
-
-    def _render_tts_window(
-        self, window_segs: list, t_start: float, window_dur: float,
-        tts_volume: float, output_path: str
-    ):
-        """
-        Render TTS audio for one time window to an AAC file.
-        Segment delays are relative to t_start. Original audio is NOT mixed here
-        (handled later in the final mux so only one amix is ever needed).
-        """
-        MAX_TEMPO = 2.0
-
-        if not window_segs:
-            # No speech in this window — output silence
-            cmd = [
-                "ffmpeg", "-y",
-                "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
-                "-t", f"{window_dur:.3f}",
-                "-c:a", "aac", "-b:a", "128k",
-                output_path,
-            ]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-            if result.returncode != 0:
-                raise Exception(f"FFmpeg silence gen failed: {result.stderr[-500:]}")
-            return
-
-        inputs = []
-        filter_parts = []
-        seg_labels = []
-
-        for idx, seg in enumerate(window_segs):
-            file_path = seg['file_path']
-            start_s = self._parse_timestamp(seg.get('start_time', 0))
-            end_s = self._parse_timestamp(seg.get('end_time', 0))
-            slot_s = max(end_s - start_s, 0.0)
-            gen_s = self._get_audio_duration_seconds(file_path)
-
-            tempo = 1.0
-            if slot_s > 0 and gen_s > slot_s:
-                tempo = min(gen_s / slot_s, MAX_TEMPO)
-
-            inputs += ["-i", file_path]
-            delay_ms = max(int(round((start_s - t_start) * 1000)), 0)
-            label = f"s{idx}"
-            filter_parts.append(
-                f"[{idx}:a]volume={tts_volume},atempo={tempo:.4f},"
-                f"adelay={delay_ms}|{delay_ms}[{label}]"
-            )
-            seg_labels.append(f"[{label}]")
-
-        if len(seg_labels) > 1:
-            filter_parts.append(
-                f"{''.join(seg_labels)}amix=inputs={len(seg_labels)}:"
-                f"duration=longest:normalize=0[mixed]"
-            )
-            mixed_label = "[mixed]"
-        else:
-            mixed_label = seg_labels[0]
-
-        filter_parts.append(
-            f"{mixed_label}atrim=0:{window_dur:.3f},asetpts=PTS-STARTPTS[aout]"
-        )
-
-        cmd = ["ffmpeg", "-y"] + inputs + [
-            "-filter_complex", ";".join(filter_parts),
-            "-map", "[aout]",
-            "-c:a", "aac", "-b:a", "128k",
-            output_path,
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-        if result.returncode != 0:
-            raise Exception(
-                f"FFmpeg window render failed (t={t_start:.0f}s): {result.stderr[-1000:]}"
-            )
-
-    def _stitch_chunked(
-        self, original_video_path, valid_segments, output_path,
-        video_duration, has_original_audio, optimize_for_mobile,
-        background_volume, tts_volume
-    ) -> ProcessingResult:
-        """
-        Chunked FFmpeg path for large segment counts.
-
-        1. Divide video into _CHUNK_WINDOW_S windows.
-        2. Render TTS audio for each window (small filter_complex, low RAM).
-        3. Concat all window chunks into one full-length TTS track.
-        4. Final mux: video + TTS track + original audio background (simple 2-input amix).
-        """
-        temp_dir = tempfile.mkdtemp(prefix="nativity_chunks_")
-        try:
-            n_windows = math.ceil(video_duration / _CHUNK_WINDOW_S)
-            chunk_paths = []
-
-            print(f"Chunked mode: {n_windows} windows of {_CHUNK_WINDOW_S:.0f}s each")
-
-            for i in range(n_windows):
-                t_start = i * _CHUNK_WINDOW_S
-                t_end = min((i + 1) * _CHUNK_WINDOW_S, video_duration)
-                window_dur = t_end - t_start
-
-                window_segs = [
-                    s for s in valid_segments
-                    if t_start <= self._parse_timestamp(s.get('start_time', 0)) < t_end
-                ]
-
-                chunk_path = os.path.join(temp_dir, f"chunk_{i:04d}.aac")
-                print(f"  Window {i}: [{t_start:.0f}s–{t_end:.0f}s] {len(window_segs)} segs")
-                self._render_tts_window(window_segs, t_start, window_dur, tts_volume, chunk_path)
-                chunk_paths.append(chunk_path)
-
-            # Concat all window chunks into one full TTS track
-            tts_full = os.path.join(temp_dir, "tts_full.aac")
-            concat_txt = os.path.join(temp_dir, "concat.txt")
-            with open(concat_txt, "w") as f:
-                for cp in chunk_paths:
-                    f.write(f"file '{cp.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n")
-
-            cmd = ["ffmpeg", "-y", "-f", "concat", "-safe", "0",
-                   "-i", concat_txt, "-c:a", "aac", "-b:a", "128k", tts_full]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-            if result.returncode != 0:
-                raise Exception(f"FFmpeg concat failed: {result.stderr[-1000:]}")
-
-            # Final mux: original video + TTS track, mix with original audio at bg_vol
-            cmd = ["ffmpeg", "-y", "-i", original_video_path, "-i", tts_full]
-
-            if has_original_audio:
-                duck_filter = self._build_duck_filter(
-                    valid_segments, background_volume, in_label="0:a", out_label="bg"
-                )
-                fc = (
-                    f"{duck_filter};"
-                    f"[bg][1:a]amix=inputs=2:duration=first:normalize=0[aout]"
-                )
-                cmd += ["-filter_complex", fc, "-map", "0:v", "-map", "[aout]"]
-            else:
-                cmd += ["-map", "0:v", "-map", "1:a"]
-
-            if optimize_for_mobile:
-                preset = "ultrafast"
-                cmd += ["-c:v", "libx264", "-preset", preset, "-crf", "28",
-                        "-threads", "1",
-                        "-vf", "scale=-2:480", "-movflags", "+faststart"]
-            else:
-                cmd += ["-c:v", "copy"]
-
-            cmd += ["-c:a", "aac", "-b:a", "128k", output_path]
-
-            print(f"Running final mux (preset={preset if optimize_for_mobile else 'copy'}, dur={video_duration:.0f}s)...")
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-            if result.returncode != 0:
-                raise Exception(f"FFmpeg final mux failed: {result.stderr[-2000:]}")
-
-            info = self.get_video_info(output_path)
-            return ProcessingResult(
-                success=True, output_path=output_path,
-                file_size_mb=info.get('size_mb', 0),
-                duration_seconds=info.get('duration', 0)
-            )
-
-        finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-    
-    def extract_audio(self, source: str, output_path: str) -> bool:
-        """
-        Extract audio-only from a video file or URL. Stream-copies the audio
-        track (no re-encode), downmixed to mono 16kHz AAC for small file size.
-        Returns True on success.
-        """
-        cmd = [
-            "ffmpeg", "-y", "-i", source,
-            "-vn", "-acodec", "aac", "-ar", "16000", "-ac", "1",
-            output_path,
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if result.returncode != 0:
-            print(f"extract_audio failed: {result.stderr[-500:]}")
+        quality = ["-ar", "16000", "-ac", "1", "-b:a", "48k"] if for_analysis else ["-ar", "44100", "-ac", "2", "-b:a", "160k"]
+        r = _run(["ffmpeg", "-y", "-i", source, "-vn", "-c:a", "aac", *quality, output_path], timeout=600)
+        if r.returncode != 0 or not os.path.exists(output_path):
+            print(f"[FFmpeg] extract_audio failed: {r.stderr[-500:]}")
             return False
-        print(f"Audio extracted: {os.path.getsize(output_path) / 1e6:.1f}MB → {output_path}")
         return True
 
     def extract_clip(self, source: str, start_s: float, end_s: float, output_path: str) -> bool:
         """
-        Extract a time segment from a video or URL using stream copy (no re-encode).
-        Fast and lossless. Returns True on success.
+        Cut [start_s, end_s] out of a video for a Short. Stream copy: near-instant
+        and no quality loss, at the cost of starting on the keyframe at or before
+        start_s (a second or two early), which is fine for a standalone clip.
         """
         duration = end_s - start_s
         if duration <= 0:
-            print(f"extract_clip: invalid range {start_s}–{end_s}")
             return False
-
-        cmd = [
-            "ffmpeg", "-y",
-            "-ss", f"{start_s:.3f}",
-            "-t",  f"{duration:.3f}",
-            "-i",  source,
-            "-c",  "copy",
-            output_path,
-        ]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if result.returncode != 0:
-            print(f"extract_clip failed: {result.stderr[-400:]}")
+        r = _run(["ffmpeg", "-y", "-ss", f"{start_s:.3f}", "-i", source, "-t", f"{duration:.3f}",
+                  "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", output_path],
+                 timeout=600)
+        if r.returncode != 0 or not os.path.exists(output_path):
+            print(f"[FFmpeg] extract_clip failed: {r.stderr[-400:]}")
             return False
-        size_mb = os.path.getsize(output_path) / 1e6
-        print(f"Clip extracted: {start_s:.1f}s–{end_s:.1f}s ({size_mb:.1f}MB) → {output_path}")
         return True
 
-    def _mix_tts_positioned_batch(
-        self, segments: list, output_path: str, tts_volume: float
-    ) -> bool:
+    def cut_analysis_chunk(self, source: str, start_s: float, duration_s: float, output_path: str) -> bool:
         """
-        Mix one batch of TTS segments (with adelay positioning) into a single .aac.
-        No original audio, no duck filter — just position and overlap TTS clips.
-        Returns True on success. Keeps filter_complex small (≤20 inputs).
+        Frame-exact low-resolution chunk for Gemini analysis. Low resolution
+        keeps it small and fast; Gemini only needs to read speech and text.
         """
-        MAX_TEMPO = 2.0
-        inputs = []
-        filter_parts = []
-        labels = []
+        r = _run(["ffmpeg", "-y", "-ss", f"{start_s:.3f}", "-i", source, "-t", f"{duration_s:.3f}",
+                  "-vf", "scale=-2:360", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30",
+                  "-threads", "1", "-c:a", "aac", "-b:a", "64k", output_path], timeout=600)
+        if r.returncode != 0 or not os.path.exists(output_path):
+            print(f"[FFmpeg] cut_analysis_chunk failed: {r.stderr[-400:]}")
+            return False
+        return True
 
-        for idx, seg in enumerate(segments):
-            file_path = seg['file_path']
-            start_s = self._parse_timestamp(seg.get('start_time', 0))
-            end_s = self._parse_timestamp(seg.get('end_time', 0))
-            slot_s = max(end_s - start_s, 0.0)
-            gen_s = self._get_audio_duration_seconds(file_path)
+    def find_silence_cut_points(self, audio_path: str, target_s: float = 240.0, min_silence_s: float = 0.5) -> list:
+        """
+        Split points for long media: one cut near every target_s seconds,
+        snapped to the nearest silence within +/-30% so no word is cut in half.
+        Returns [(start, end), ...] covering the whole file.
+        """
+        r = _run(["ffmpeg", "-i", audio_path, "-af", f"silencedetect=noise=-30dB:d={min_silence_s}",
+                  "-f", "null", "-"])
+        silence_ends = []
+        for line in r.stderr.splitlines():
+            if "silence_end" in line:
+                try:
+                    silence_ends.append(float(line.split("silence_end:")[1].split()[0]))
+                except (IndexError, ValueError):
+                    pass
 
-            tempo = 1.0
-            if slot_s > 0 and gen_s > slot_s:
-                tempo = min(gen_s / slot_s, MAX_TEMPO)
+        total = self.duration(audio_path)
+        if total <= target_s:
+            return [(0.0, total)]
 
-            delay_ms = max(int(round(start_s * 1000)), 0)
-            label = f"t{idx}"
-            inputs += ["-i", file_path]
-            filter_parts.append(
-                f"[{idx}:a]volume={tts_volume},atempo={tempo:.4f},"
-                f"adelay={delay_ms}|{delay_ms}[{label}]"
+        cuts = [0.0]
+        t = target_s
+        window = target_s * 0.3
+        while t < total - target_s * 0.25:
+            near = [s for s in silence_ends if abs(s - t) <= window]
+            cuts.append(min(near, key=lambda s: abs(s - t)) if near else t)
+            t += target_s
+        cuts.append(total)
+        return list(zip(cuts[:-1], cuts[1:]))
+
+    # ── Dub construction ─────────────────────────────────────────────────────
+
+    def plan_segments(self, audio_segments: List[dict]) -> List[PlannedSegment]:
+        """Timing plan for every TTS clip that exists on disk, sorted by start time."""
+        planned = []
+        for seg in audio_segments:
+            path = seg.get("file_path")
+            if not path or not os.path.exists(path):
+                continue
+            start = parse_timestamp(seg.get("start_time", 0))
+            end = parse_timestamp(seg.get("end_time", 0))
+            slot = max(end - start, 0.0)
+            audio = self.duration(path)
+            tempo = min(audio / slot, MAX_TEMPO) if slot > 0 and audio > slot else 1.0
+            planned.append(PlannedSegment(path, max(start, 0.0), slot, audio, tempo))
+        planned.sort(key=lambda p: p.start_s)
+        return planned
+
+    def _mix_batch(self, batch: List[PlannedSegment], output_path: str) -> None:
+        inputs, filters, labels = [], [], []
+        for i, seg in enumerate(batch):
+            inputs += ["-i", seg.file_path]
+            delay_ms = int(round(seg.start_s * 1000))
+            filters.append(
+                f"[{i}:a]aresample={TRACK_SAMPLE_RATE},aformat=channel_layouts=mono,"
+                f"atempo={seg.tempo:.4f},adelay={delay_ms}:all=1[t{i}]"
             )
-            labels.append(f"[{label}]")
-
-        filter_parts.append(
-            f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest[out]"
-        )
-
-        cmd = ["ffmpeg", "-y"] + inputs + [
-            "-filter_complex", ";".join(filter_parts),
-            "-map", "[out]",
-            "-c:a", "aac", "-b:a", "128k",
-            output_path,
-        ]
-
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+            labels.append(f"[t{i}]")
+        if len(labels) == 1:
+            filters.append(f"{labels[0]}anull[out]")
+        else:
+            filters.append(f"{''.join(labels)}amix=inputs={len(labels)}:duration=longest:normalize=0[out]")
+        r = _run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(filters),
+                  "-map", "[out]", "-c:a", "pcm_s16le", output_path])
         if r.returncode != 0:
-            print(f"[TTS batch] Failed: {r.stderr[-400:]}")
-            return False
-        return True
+            raise RuntimeError(f"Dub batch mix failed: {r.stderr[-1000:]}")
 
-    def _final_duck_mix(
+    def build_dub_track(self, planned: List[PlannedSegment], output_path: str) -> None:
+        """Write every planned clip onto one WAV timeline at its absolute start time."""
+        if not planned:
+            raise ValueError("No audio segments to mix")
+        work_dir = tempfile.mkdtemp(prefix="nativity_mix_")
+        try:
+            batches = [planned[i:i + MIX_BATCH_SIZE] for i in range(0, len(planned), MIX_BATCH_SIZE)]
+            if len(batches) == 1:
+                self._mix_batch(batches[0], output_path)
+                return
+            batch_files = []
+            for n, batch in enumerate(batches):
+                path = os.path.join(work_dir, f"batch_{n:03d}.wav")
+                self._mix_batch(batch, path)
+                batch_files.append(path)
+            inputs = [arg for path in batch_files for arg in ("-i", path)]
+            labels = "".join(f"[{i}:a]" for i in range(len(batch_files)))
+            r = _run(["ffmpeg", "-y", *inputs, "-filter_complex",
+                      f"{labels}amix=inputs={len(batch_files)}:duration=longest:normalize=0[out]",
+                      "-map", "[out]", "-c:a", "pcm_s16le", output_path])
+            if r.returncode != 0:
+                raise RuntimeError(f"Dub track merge failed: {r.stderr[-1000:]}")
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
+
+    @staticmethod
+    def duck_filter(planned: List[PlannedSegment], background_volume: float,
+                    in_label: str = "0:a", out_label: str = "bg") -> str:
+        """Volume filter that lowers the original audio only while dubbed speech plays."""
+        if not planned:
+            return f"[{in_label}]anull[{out_label}]"
+        windows = "+".join(
+            f"between(t,{max(0.0, p.start_s - DUCK_PRE_S):.3f},{p.start_s + max(p.slot_s, p.placed_s) + DUCK_POST_S:.3f})"
+            for p in planned
+        )
+        return f"[{in_label}]volume='if(gt({windows},0),{background_volume},1)':eval=frame[{out_label}]"
+
+    def stitch_video(
         self,
-        original_audio_path: str,
-        all_segments: list,
-        batch_files: list,
+        video_path: str,
+        audio_segments: List[dict],
         output_path: str,
-        background_volume: float,
+        background_volume: float = 0.15,
     ) -> ProcessingResult:
         """
-        Final mix: duck original audio during speech windows, then amix with
-        all pre-built TTS batch tracks. Total inputs = len(batch_files) + 1,
-        so filter_complex stays tiny regardless of segment count.
+        Replace speech in a video with the dub: original audio ducked under the
+        dub track, video re-encoded to 480p H.264 for mobile.
         """
-        inputs = ["-i", original_audio_path]
-        for bf in batch_files:
-            inputs += ["-i", bf]
+        if not self.ffmpeg_available:
+            return ProcessingResult(False, None, error="FFmpeg not installed")
+        work_dir = tempfile.mkdtemp(prefix="nativity_stitch_")
+        try:
+            info = self.probe(video_path)
+            if "error" in info:
+                raise RuntimeError(f"Cannot read video: {info['error']}")
+            planned = self.plan_segments(audio_segments)
+            if not planned:
+                raise RuntimeError("No audio segments provided")
 
-        # [0:a] → duck → [bg]
-        duck = self._build_duck_filter(all_segments, background_volume, in_label="0:a", out_label="bg")
-        batch_labels = [f"[{i + 1}:a]" for i in range(len(batch_files))]
-        mix_str = (
-            f"{''.join(batch_labels + ['[bg]'])}amix=inputs={len(batch_files) + 1}:"
-            f"duration=longest:normalize=0[aout]"
-        )
-        filter_complex = f"{duck};{mix_str}"
+            track = os.path.join(work_dir, "dub.wav")
+            self.build_dub_track(planned, track)
 
-        cmd = ["ffmpeg", "-y"] + inputs + [
-            "-filter_complex", filter_complex,
-            "-map", "[aout]",
-            "-c:a", "aac", "-b:a", "128k",
-            output_path,
-        ]
-
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-        if r.returncode != 0:
-            return ProcessingResult(success=False, output_path=None,
-                                    file_size_mb=0, duration_seconds=0,
-                                    error=f"Final duck mix failed: {r.stderr[-2000:]}")
-
-        size_mb = os.path.getsize(output_path) / (1024 * 1024)
-        duration = self._get_audio_duration_seconds(output_path)
-        print(f"Audio dub ready: {size_mb:.1f}MB, {duration:.1f}s")
-        return ProcessingResult(success=True, output_path=output_path,
-                                file_size_mb=size_mb, duration_seconds=duration)
+            duration = info["duration"]
+            cmd = ["ffmpeg", "-y", "-i", video_path, "-i", track]
+            if info["audio_codec"]:
+                graph = (f"{self.duck_filter(planned, background_volume)};"
+                         f"[bg][1:a]amix=inputs=2:duration=first:normalize=0[aout]")
+            else:
+                graph = f"[1:a]apad[aout]"
+            cmd += ["-filter_complex", graph, "-map", "0:v", "-map", "[aout]",
+                    "-t", f"{duration:.3f}",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-threads", "1",
+                    "-vf", "scale=-2:480", "-movflags", "+faststart",
+                    "-c:a", "aac", "-b:a", "128k", output_path]
+            r = _run(cmd)
+            if r.returncode != 0:
+                raise RuntimeError(f"FFmpeg stitching failed: {r.stderr[-2000:]}")
+            out = self.probe(output_path)
+            return ProcessingResult(True, output_path, out.get("size_mb", 0), out.get("duration", 0))
+        except Exception as err:
+            return ProcessingResult(False, None, error=str(err))
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
     def mix_audio_dub(
         self,
         original_audio_path: str,
-        audio_segments: list,
+        audio_segments: List[dict],
         output_path: str,
         background_volume: float = 0.15,
-        tts_volume: float = 1.0,
     ) -> ProcessingResult:
-        """
-        Audio-only dub mix. Outputs a .aac with no video stream.
-
-        For ≤ _MIX_BATCH_SIZE segments: single FFmpeg pass (simple, fast).
-        For > _MIX_BATCH_SIZE segments: two-stage approach to keep each
-        filter_complex small enough to parse within Render's 512MB RAM:
-          1. Batch TTS segments in groups of _MIX_BATCH_SIZE → positioned .aac files
-          2. Final pass: duck original + amix all batch files (few inputs, tiny filter)
-        """
+        """Audio-only dub: original audio ducked under the dub track, as AAC."""
         if not self.ffmpeg_available:
-            return ProcessingResult(success=False, output_path=None,
-                                    file_size_mb=0, duration_seconds=0,
-                                    error="FFmpeg not installed")
-
-        valid_segments = [
-            s for s in audio_segments
-            if s.get('file_path') and os.path.exists(s.get('file_path'))
-        ]
-        if not valid_segments:
-            return ProcessingResult(success=False, output_path=None,
-                                    file_size_mb=0, duration_seconds=0,
-                                    error="No audio segments provided")
-
-        print(f"Mixing audio dub ({len(valid_segments)} segments)...")
-
-        if len(valid_segments) <= _MIX_BATCH_SIZE:
-            # ── Single-pass (short video / few segments) ──────────────────────
-            MAX_TEMPO = 2.0
-            inputs = ["-i", original_audio_path]
-            filter_parts = []
-            seg_labels = []
-
-            for idx, seg in enumerate(valid_segments):
-                file_path = seg['file_path']
-                start_s = self._parse_timestamp(seg.get('start_time', 0))
-                end_s = self._parse_timestamp(seg.get('end_time', 0))
-                slot_s = max(end_s - start_s, 0.0)
-                gen_s = self._get_audio_duration_seconds(file_path)
-
-                tempo = 1.0
-                if slot_s > 0 and gen_s > slot_s:
-                    tempo = min(gen_s / slot_s, MAX_TEMPO)
-
-                input_index = idx + 1
-                inputs += ["-i", file_path]
-                delay_ms = max(int(round(start_s * 1000)), 0)
-                label = f"s{input_index}"
-                filter_parts.append(
-                    f"[{input_index}:a]volume={tts_volume},atempo={tempo:.4f},"
-                    f"adelay={delay_ms}|{delay_ms}[{label}]"
-                )
-                seg_labels.append(f"[{label}]")
-
-            filter_parts.append(self._build_duck_filter(valid_segments, background_volume))
-            mix_inputs = seg_labels + ["[bg]"]
-            filter_parts.append(
-                f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:"
-                f"duration=longest:normalize=0[aout]"
-            )
-
-            cmd = ["ffmpeg", "-y"] + inputs + [
-                "-filter_complex", ";".join(filter_parts),
-                "-map", "[aout]",
-                "-c:a", "aac", "-b:a", "128k",
-                output_path,
-            ]
-
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-            if result.returncode != 0:
-                return ProcessingResult(success=False, output_path=None,
-                                        file_size_mb=0, duration_seconds=0,
-                                        error=f"FFmpeg audio mix failed: {result.stderr[-2000:]}")
-
+            return ProcessingResult(False, None, error="FFmpeg not installed")
+        work_dir = tempfile.mkdtemp(prefix="nativity_audiodub_")
+        try:
+            planned = self.plan_segments(audio_segments)
+            if not planned:
+                raise RuntimeError("No audio segments provided")
+            track = os.path.join(work_dir, "dub.wav")
+            self.build_dub_track(planned, track)
+            graph = (f"{self.duck_filter(planned, background_volume)};"
+                     f"[bg][1:a]amix=inputs=2:duration=first:normalize=0[aout]")
+            r = _run(["ffmpeg", "-y", "-i", original_audio_path, "-i", track,
+                      "-filter_complex", graph, "-map", "[aout]",
+                      "-c:a", "aac", "-b:a", "160k", output_path])
+            if r.returncode != 0:
+                raise RuntimeError(f"Audio dub mix failed: {r.stderr[-2000:]}")
             size_mb = os.path.getsize(output_path) / (1024 * 1024)
-            duration = self._get_audio_duration_seconds(output_path)
-            print(f"Audio dub ready: {size_mb:.1f}MB, {duration:.1f}s")
-            return ProcessingResult(success=True, output_path=output_path,
-                                    file_size_mb=size_mb, duration_seconds=duration)
+            return ProcessingResult(True, output_path, size_mb, self.duration(output_path))
+        except Exception as err:
+            return ProcessingResult(False, None, error=str(err))
+        finally:
+            shutil.rmtree(work_dir, ignore_errors=True)
 
-        # ── Multi-pass (long video / many segments) ───────────────────────────
-        # Stage 1: batch TTS into positioned .aac files (≤ _MIX_BATCH_SIZE inputs each)
-        work_dir = os.path.dirname(output_path)
-        batch_files = []
-        base = os.path.basename(output_path)
+    def extract_track(self, video_path: str, output_path: str) -> bool:
+        """Copy the (already dubbed) audio stream out of a video, no re-encode."""
+        r = _run(["ffmpeg", "-y", "-i", video_path, "-vn", "-c:a", "copy", output_path], timeout=120)
+        return r.returncode == 0 and os.path.exists(output_path)
 
-        for batch_idx, start in enumerate(range(0, len(valid_segments), _MIX_BATCH_SIZE)):
-            batch = valid_segments[start:start + _MIX_BATCH_SIZE]
-            batch_path = os.path.join(work_dir, f"_tts_batch_{batch_idx}_{base}")
-            print(f"  [batch {batch_idx + 1}] {len(batch)} segments → {os.path.basename(batch_path)}")
-            if self._mix_tts_positioned_batch(batch, batch_path, tts_volume):
-                batch_files.append(batch_path)
-            else:
-                print(f"  [batch {batch_idx + 1}] failed — skipping")
-
-        if not batch_files:
-            return ProcessingResult(success=False, output_path=None,
-                                    file_size_mb=0, duration_seconds=0,
-                                    error="All TTS batches failed")
-
-        # Stage 2: duck original + merge all batch tracks (few inputs, tiny filter)
-        print(f"  [final] merging {len(batch_files)} batch(es) + ducked original")
-        result = self._final_duck_mix(
-            original_audio_path, valid_segments, batch_files, output_path, background_volume
-        )
-
-        # Clean up batch intermediates
-        for bf in batch_files:
-            try:
-                os.remove(bf)
-            except Exception:
-                pass
-
-        return result
-
-    def create_whatsapp_version(
-        self,
-        input_path: str,
-        output_path: str,
-        target_size_mb: float = 15.0
-    ) -> ProcessingResult:
-        """
-        Create a WhatsApp-optimized version (<15MB)
-        
-        Uses two-pass encoding to hit target file size
-        
-        Args:
-            input_path: Path to input video
-            output_path: Path to save optimized video
-            target_size_mb: Target file size in MB
-        
-        Returns:
-            ProcessingResult with optimized video
-        """
+    def create_whatsapp_version(self, input_path: str, output_path: str, target_size_mb: float = 14.5) -> ProcessingResult:
+        """360p copy sized to stay under WhatsApp's 16 MB limit."""
         if not self.ffmpeg_available:
-            return ProcessingResult(
-                success=False,
-                output_path=None,
-                file_size_mb=0,
-                duration_seconds=0,
-                error="FFmpeg not installed"
-            )
-        
-        try:
-            # Get video duration
-            info = self.get_video_info(input_path)
-            duration = info.get('duration', 60)
-            
-            # Calculate target bitrate
-            # Formula: bitrate = (target_size * 8192) / duration
-            # Subtract 128kbps for audio
-            target_bitrate = int((target_size_mb * 8192) / duration) - 128
-            target_bitrate = max(target_bitrate, 200)  # Minimum 200kbps
-            
-            # Single pass with calculated bitrate
-            (
-                ffmpeg
-                .input(input_path)
-                .output(
-                    output_path,
-                    vcodec='libx264',
-                    video_bitrate=f'{target_bitrate}k',
-                    acodec='aac',
-                    audio_bitrate='96k',
-                    preset='fast',
-                    vf='scale=-2:360',  # 360p for maximum compression
-                    movflags='+faststart'
-                )
-                .overwrite_output()
-                .run(capture_stdout=True, capture_stderr=True)
-            )
-            
-            final_info = self.get_video_info(output_path)
-            
-            return ProcessingResult(
-                success=True,
-                output_path=output_path,
-                file_size_mb=final_info.get('size_mb', 0),
-                duration_seconds=final_info.get('duration', 0)
-            )
-            
-        except Exception as e:
-            return ProcessingResult(
-                success=False,
-                output_path=None,
-                file_size_mb=0,
-                duration_seconds=0,
-                error=str(e)
-            )
+            return ProcessingResult(False, None, error="FFmpeg not installed")
+        duration = self.duration(input_path) or 60.0
+        audio_kbps = 64
+        video_kbps = max(int(target_size_mb * 8192 / duration) - audio_kbps, 150)
+        r = _run(["ffmpeg", "-y", "-i", input_path, "-vf", "scale=-2:360",
+                  "-c:v", "libx264", "-preset", "veryfast", "-threads", "1",
+                  "-b:v", f"{video_kbps}k", "-maxrate", f"{video_kbps}k", "-bufsize", f"{video_kbps * 2}k",
+                  "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-movflags", "+faststart", output_path])
+        if r.returncode != 0:
+            return ProcessingResult(False, None, error=r.stderr[-1000:])
+        out = self.probe(output_path)
+        return ProcessingResult(True, output_path, out.get("size_mb", 0), out.get("duration", 0))
 
 
-# Singleton instance
 ffmpeg_service = FFmpegService()
-
-
-def check_ffmpeg_installation() -> dict:
-    """
-    Check FFmpeg installation and return system info
-    """
-    service = FFmpegService()
-    
-    if service.is_available():
-        try:
-            result = subprocess.run(
-                ["ffmpeg", "-version"],
-                capture_output=True,
-                text=True
-            )
-            version_line = result.stdout.split('\n')[0] if result.stdout else "Unknown"
-            return {
-                "installed": True,
-                "version": version_line,
-                "message": "FFmpeg is ready to use"
-            }
-        except Exception as e:
-            return {
-                "installed": False,
-                "error": str(e),
-                "message": "FFmpeg check failed"
-            }
-    else:
-        return {
-            "installed": False,
-            "message": "FFmpeg is not installed. Please install it:",
-            "instructions": {
-                "windows": "Download from https://ffmpeg.org/download.html and add to PATH",
-                "mac": "brew install ffmpeg",
-                "linux": "sudo apt install ffmpeg"
-            }
-        }

@@ -1,9 +1,9 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { useUser, UserButton } from '@clerk/nextjs';
-import { motion, useMotionValue, useTransform, animate } from 'framer-motion';
-import { Plus, Zap, Home, LayoutDashboard, Globe, BookOpen, FolderOpen, Music, Scissors } from 'lucide-react';
+import { motion, useMotionValue, animate } from 'framer-motion';
+import { Plus, Home, LayoutDashboard, Globe, BookOpen, FolderOpen, Music, Scissors } from 'lucide-react';
 import Link from 'next/link';
 import HistoryTable from '@/components/HistoryTable';
 import { useHistory, DashboardStats } from '@/lib/auth-api';
