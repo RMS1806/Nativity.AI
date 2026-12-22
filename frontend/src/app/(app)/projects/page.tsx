@@ -137,7 +137,7 @@ export default function ProjectsPage() {
                     </span>
                     <h2 className="text-[17px] font-semibold">No projects yet</h2>
                     <p className="mt-1.5 max-w-sm text-sm text-ink-3">
-                        Upload an English video and you will get it back in Hindi, Tamil, Bengali, Telugu or Marathi.
+                        Upload an English video and you will get it back in Hindi, Tamil, Bengali, Telugu, Marathi or four more Indian languages.
                     </p>
                     <LinkButton href="/new" className="mt-6">Start your first dub</LinkButton>
                 </Panel>

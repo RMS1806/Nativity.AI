@@ -67,7 +67,7 @@ function NewDub() {
             </Step>
 
             <Step n={2} title="Language">
-                <div role="radiogroup" aria-label="Dub into" className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+                <div role="radiogroup" aria-label="Dub into" className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                     {LANGUAGES.map((lang) => {
                         const selected = lang.code === language;
                         return (
@@ -91,7 +91,6 @@ function NewDub() {
                         );
                     })}
                 </div>
-                <p className="mt-3 text-[13px] text-ink-3">Gujarati, Kannada, Malayalam and Urdu are coming next.</p>
             </Step>
 
             <Step n={3} title="Output">

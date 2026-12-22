@@ -105,6 +105,10 @@ const LANGS = [
     { native: 'বাংলা', name: 'Bengali' },
     { native: 'తెలుగు', name: 'Telugu' },
     { native: 'मराठी', name: 'Marathi' },
+    { native: 'ગુજરાતી', name: 'Gujarati' },
+    { native: 'ಕನ್ನಡ', name: 'Kannada' },
+    { native: 'മലയാളം', name: 'Malayalam' },
+    { native: 'اردو', name: 'Urdu' },
 ];
 
 export default function Home() {
@@ -142,7 +146,7 @@ export default function Home() {
                             AI dubbing for Indian creators
                         </h1>
                         <p className="mt-5 max-w-[34rem] text-[17px] leading-relaxed text-ink-2">
-                            Upload a video in English and get it back in Hindi, Tamil, Bengali, Telugu or Marathi. Idioms are adapted, and every line is timed to the speaker over your original music.
+                            Upload a video in English and get it back in Hindi, Tamil, Bengali, Telugu, Marathi, Gujarati, Kannada, Malayalam or Urdu. Idioms are adapted, and every line is timed to the speaker over your original music.
                         </p>
                         <div className="mt-8 flex flex-wrap gap-3">
                             <StartButton />
@@ -223,8 +227,8 @@ export default function Home() {
                 {/* Languages */}
                 <section id="languages" className="scroll-mt-16 border-t border-line">
                     <div className="mx-auto max-w-[1200px] px-5 py-24 sm:px-8">
-                        <h2 className="text-[32px] font-semibold leading-tight tracking-[-0.03em] sm:text-[40px]">Five Indian languages today</h2>
-                        <ul className="mt-12 grid grid-cols-2 gap-px overflow-hidden rounded-[var(--radius-panel)] border border-line bg-line sm:grid-cols-3 lg:grid-cols-5">
+                        <h2 className="text-[32px] font-semibold leading-tight tracking-[-0.03em] sm:text-[40px]">Nine Indian languages</h2>
+                        <ul className="mt-12 grid grid-cols-2 gap-px overflow-hidden rounded-[var(--radius-panel)] border border-line bg-line sm:grid-cols-3">
                             {LANGS.map((l) => (
                                 <li key={l.name} className="bg-panel px-6 py-8">
                                     <div className="text-[34px] leading-none">{l.native}</div>
@@ -232,7 +236,6 @@ export default function Home() {
                                 </li>
                             ))}
                         </ul>
-                        <p className="mt-5 text-[15px] text-ink-3">Gujarati, Kannada, Malayalam and Urdu are coming next.</p>
                     </div>
                 </section>
 
@@ -241,7 +244,7 @@ export default function Home() {
                     <div className="mx-auto flex max-w-[1200px] flex-col items-start gap-8 px-5 py-24 sm:px-8 lg:flex-row lg:items-end lg:justify-between">
                         <div>
                             <h2 className="text-[32px] font-semibold leading-tight tracking-[-0.03em] sm:text-[44px]">Dub your next video into Hindi</h2>
-                            <p className="mt-3 text-[17px] text-ink-3">Or Tamil, Bengali, Telugu and Marathi. Most videos are ready in 1 to 5 minutes.</p>
+                            <p className="mt-3 text-[17px] text-ink-3">Or any of eight more Indian languages. Most videos are ready in 1 to 5 minutes.</p>
                         </div>
                         <div>
                             <StartButton />

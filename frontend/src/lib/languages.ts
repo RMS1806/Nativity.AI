@@ -7,6 +7,10 @@ export const LANGUAGES: Language[] = [
     { code: 'bengali', name: 'Bengali', native: 'বাংলা' },
     { code: 'telugu', name: 'Telugu', native: 'తెలుగు' },
     { code: 'marathi', name: 'Marathi', native: 'मराठी' },
+    { code: 'gujarati', name: 'Gujarati', native: 'ગુજરાતી' },
+    { code: 'kannada', name: 'Kannada', native: 'ಕನ್ನಡ' },
+    { code: 'malayalam', name: 'Malayalam', native: 'മലയാളം' },
+    { code: 'urdu', name: 'Urdu', native: 'اردو' },
 ];
 
 export function languageName(code?: string | null): string {

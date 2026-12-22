@@ -179,3 +179,11 @@ def test_shorten_lines_reports_errors():
 def test_analysis_prompt_asks_for_decimal_times_and_speakers():
     prompt = build_analysis_prompt("hindi")
     assert "decimal seconds" in prompt and "speaker_gender" in prompt
+
+
+def test_every_language_asks_for_everyday_speech():
+    from config import LANGUAGES
+    for code in LANGUAGES:
+        prompt = build_analysis_prompt(code)
+        assert "LANGUAGE STYLE" in prompt and LANGUAGES[code]["style"].rstrip(".") in prompt, code
+    assert "आवश्यक" in build_analysis_prompt("hindi")      # concrete examples for Hindi

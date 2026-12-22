@@ -15,15 +15,66 @@ for _env_path in (_config_dir / ".env", _config_dir.parent / ".env", Path.cwd() 
         break
 
 
-# Supported target languages: code -> display names and edge-tts voices.
-# Every other module reads languages from here, so adding one is a one-line change.
+# Supported target languages: code -> display names, edge-tts voices, and a
+# style note telling Gemini how people actually speak the language (everyday,
+# not textbook). Every other module reads languages from here, so adding one
+# is a one-entry change.
 LANGUAGES: dict[str, dict] = {
-    "hindi":   {"name": "Hindi",   "native": "हिंदी",   "voices": {"male": "hi-IN-MadhurNeural",   "female": "hi-IN-SwaraNeural"}},
-    "tamil":   {"name": "Tamil",   "native": "தமிழ்",   "voices": {"male": "ta-IN-ValluvarNeural", "female": "ta-IN-PallaviNeural"}},
-    "bengali": {"name": "Bengali", "native": "বাংলা",   "voices": {"male": "bn-IN-BashkarNeural",  "female": "bn-IN-TanishaaNeural"}},
-    "telugu":  {"name": "Telugu",  "native": "తెలుగు", "voices": {"male": "te-IN-MohanNeural",    "female": "te-IN-ShrutiNeural"}},
-    "marathi": {"name": "Marathi", "native": "मराठी",   "voices": {"male": "mr-IN-ManoharNeural",  "female": "mr-IN-AarohiNeural"}},
+    "hindi": {
+        "name": "Hindi", "native": "हिंदी",
+        "voices": {"male": "hi-IN-MadhurNeural", "female": "hi-IN-SwaraNeural"},
+        "style": "everyday Hindustani as Hindi YouTubers speak, not Sanskrit-heavy textbook Hindi. "
+                 "Prefer the common word: ज़रूरी, not आवश्यक; इस्तेमाल करें, not प्रयोग करें; मदद, not सहायता; "
+                 "शुरू, not आरंभ; सवाल, not प्रश्न.",
+    },
+    "tamil": {
+        "name": "Tamil", "native": "தமிழ்",
+        "voices": {"male": "ta-IN-ValluvarNeural", "female": "ta-IN-PallaviNeural"},
+        "style": "simple modern Tamil as Tamil YouTubers and TV hosts speak, not literary or pure-Tamil "
+                 "coinages nobody says. Light spoken forms are fine (இருக்கு for இருக்கிறது).",
+    },
+    "bengali": {
+        "name": "Bengali", "native": "বাংলা",
+        "voices": {"male": "bn-IN-BashkarNeural", "female": "bn-IN-TanishaaNeural"},
+        "style": "everyday cholito Bengali, never the old sadhu style (করছি, not করিতেছি; তারা, not তাহারা), "
+                 "and common words over Sanskrit-heavy ones.",
+    },
+    "telugu": {
+        "name": "Telugu", "native": "తెలుగు",
+        "voices": {"male": "te-IN-MohanNeural", "female": "te-IN-ShrutiNeural"},
+        "style": "everyday spoken Telugu (vaaduka bhasha) as Telugu YouTubers speak, not bookish granthika Telugu.",
+    },
+    "marathi": {
+        "name": "Marathi", "native": "मराठी",
+        "voices": {"male": "mr-IN-ManoharNeural", "female": "mr-IN-AarohiNeural"},
+        "style": "everyday spoken Marathi as Marathi YouTubers speak, not formal Sanskrit-heavy Marathi.",
+    },
+    "gujarati": {
+        "name": "Gujarati", "native": "ગુજરાતી",
+        "voices": {"male": "gu-IN-NiranjanNeural", "female": "gu-IN-DhwaniNeural"},
+        "style": "everyday spoken Gujarati as Gujarati creators speak, not formal or literary Gujarati.",
+    },
+    "kannada": {
+        "name": "Kannada", "native": "ಕನ್ನಡ",
+        "voices": {"male": "kn-IN-GaganNeural", "female": "kn-IN-SapnaNeural"},
+        "style": "everyday spoken Kannada as Kannada YouTubers speak, not old or literary Kannada.",
+    },
+    "malayalam": {
+        "name": "Malayalam", "native": "മലയാളം",
+        "voices": {"male": "ml-IN-MidhunNeural", "female": "ml-IN-SobhanaNeural"},
+        "style": "everyday spoken Malayalam as Malayali YouTubers speak, not heavily Sanskritised literary Malayalam.",
+    },
+    "urdu": {
+        "name": "Urdu", "native": "اردو",
+        "voices": {"male": "ur-IN-SalmanNeural", "female": "ur-IN-GulNeural"},
+        "style": "everyday spoken Urdu (Hindustani) in Urdu script, not heavily Persian or Arabic literary vocabulary.",
+    },
 }
+
+
+def language_style(code: str) -> str:
+    """How people actually speak the language, for Gemini's prompts."""
+    return LANGUAGES.get(code, {}).get("style", "everyday spoken language, not formal or literary")
 
 
 def language_display(code: str) -> str:

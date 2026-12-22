@@ -14,7 +14,7 @@ from typing import List, Optional
 from google import genai
 from google.genai import types
 
-from config import settings, language_display
+from config import settings, language_display, language_style
 
 ATTEMPTS_PER_MODEL = 2
 INITIAL_RETRY_DELAY_SECONDS = 10   # wait 10s before retrying the same model
@@ -214,12 +214,14 @@ class GeminiService:
         if not lines:
             return {}
         lang = language_display(target_language)
+        style = _style_line(target_language)
         items = [{"id": l["id"], "text": l["text"],
                   "seconds_now": round(float(l["seconds_now"]), 1),
                   "seconds_max": round(float(l["seconds_max"]), 1)} for l in lines]
         prompt = f"""You are editing a {lang} dub script. Each line below takes "seconds_now" seconds to say at a natural pace, but the video only has "seconds_max" seconds for it.
 
 Rewrite each line in {lang} so it can be said naturally in seconds_max seconds: shorter by roughly the same proportion. Keep the meaning, the tone, names, numbers and technical terms. Drop filler and repetition first. Do not add anything. Do not switch language.
+Write {style}. Shorter everyday words are usually the easiest way to save time.
 
 Lines:
 {json.dumps(items, ensure_ascii=False)}
@@ -321,9 +323,16 @@ Return up to {target_count} clips ordered by engagement potential (best first). 
         return {"clips": [c for c in clips if isinstance(c, dict)]}
 
 
+def _style_line(target_language: str) -> str:
+    return (f"{language_style(target_language)} Keep the English words {language_display(target_language)} "
+            f"speakers use every day (phone, video, channel, online, office...) written in the "
+            f"{language_display(target_language)} script. No slang and no crude words")
+
+
 def build_analysis_prompt(target_language: str, continuation_context: Optional[str] = None) -> str:
     """The transcreation prompt used for both video and audio analysis."""
     lang = language_display(target_language)
+    style = language_style(target_language).rstrip(".")
 
     continuation_note = ""
     if continuation_context:
@@ -397,6 +406,7 @@ Analyze this media comprehensively and provide a JSON response with the followin
 CRITICAL INSTRUCTIONS:
 1. TRANSCREATE, don't just translate - adapt idioms, metaphors, and cultural references for {lang} speakers
 2. Example: "Piece of cake" should become "बाएं हाथ का खेल" (left hand's game) in Hindi, NOT "Cake ka tukda"
+2b. LANGUAGE STYLE (very important): write the way a popular creator who speaks {lang} talks on camera to a general audience: friendly, clear, everyday words. Use {style}. Prefer the common word over the formal, literary or textbook one. Keep the English words people use every day in {lang} (phone, video, channel, subscribe, online, office, problem...) instead of inventing rare native words for them, and write them in the {lang} script so the voice pronounces them naturally. No slang, no crude words, no street dialect, no romanized text. Only if the original speaker is clearly formal (a lecture, the news) may the {lang} be formal too.
 3. Identify ALL text visible on screen (slides, signs, captions)
 4. Note any culturally sensitive imagery or gestures
 5. Preserve technical terms when translation would lose meaning
