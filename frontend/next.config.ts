@@ -1,30 +1,10 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // Enable standalone output for Docker
-  output: 'standalone',
-  
-  // Optimize for production
+  // Pin the project root (a package-lock.json higher up would otherwise be picked).
+  turbopack: { root: __dirname },
   experimental: {
-    optimizePackageImports: ['lucide-react', 'framer-motion']
-  },
-  
-  // Image optimization
-  images: {
-    remotePatterns: [
-      {
-        protocol: 'https',
-        hostname: '**.amazonaws.com',  // legacy AWS S3 URLs in old history rows
-      },
-      {
-        protocol: 'https',
-        hostname: '**.r2.cloudflarestorage.com',  // Cloudflare R2 direct API
-      },
-      {
-        protocol: 'https',
-        hostname: '**.r2.dev',  // Cloudflare R2 public bucket CDN
-      },
-    ],
+    optimizePackageImports: ["lucide-react", "framer-motion"],
   },
 };
 

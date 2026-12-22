@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence, type Variants } from 'framer-motion';
-import { Sparkles, ArrowRight, RefreshCw, LayoutDashboard, Play, Globe, Mic, Zap, Search } from 'lucide-react';
+import { Sparkles, ArrowRight, RefreshCw, LayoutDashboard, Globe, Mic, Zap, Search } from 'lucide-react';
 import { SignInButton, SignedIn, SignedOut, UserButton, useAuth } from '@clerk/nextjs';
 import Link from 'next/link';
 
@@ -11,44 +11,8 @@ import ProcessingStatus from '@/components/ProcessingStatus';
 import ResultCard from '@/components/ResultCard';
 import LanguageSelector from '@/components/LanguageSelector';
 
-import {
-  getUploadUrl,
-  uploadToS3,
-  startLocalization,
-  getJobStatus,
-  getLanguages
-} from '@/lib/api';
+import { errorMessage, getLanguages, pollJob, startLocalization, uploadVideo } from '@/lib/api';
 import { AppState, Language, LocalizationJob, JobStatus } from '@/types';
-
-// ─── Neo Brutal Button ────────────────────────────────────────────────
-function NeoButton({ children, onClick, className = '', href, variant = 'primary' }: {
-  children: React.ReactNode;
-  onClick?: () => void;
-  className?: string;
-  href?: string;
-  variant?: 'primary' | 'secondary' | 'outline';
-}) {
-  const baseClasses = 'relative overflow-hidden px-8 py-4 text-lg font-bold neo-border neo-shadow neo-shadow-hover neo-shadow-active transition-all duration-200 font-headline flex items-center gap-3';
-  const variantClasses = {
-    primary: 'bg-[#ba061b] text-white',
-    secondary: 'bg-[#8127cf] text-white',
-    outline: 'bg-white text-[#1A1A1A]',
-  };
-
-  const buttonContent = (
-    <motion.button
-      onClick={onClick}
-      whileHover={{ scale: 1.02 }}
-      whileTap={{ scale: 0.98 }}
-      className={`${baseClasses} ${variantClasses[variant]} ${className}`}
-    >
-      {children}
-    </motion.button>
-  );
-
-  if (href) return <Link href={href}>{buttonContent}</Link>;
-  return buttonContent;
-}
 
 // ─── Hero Section ─────────────────────────────────────────────────────
 function HeroSection() {
@@ -182,7 +146,6 @@ export default function Home() {
   const [error, setError] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadProgress, setUploadProgress] = useState(0);
-  const [fileKey, setFileKey] = useState<string | null>(null);
 
   const [languages, setLanguages] = useState<Language[]>([
     { code: 'hindi', name: 'Hindi', native: 'हिंदी' },
@@ -195,33 +158,28 @@ export default function Home() {
   const [currentJob, setCurrentJob] = useState<LocalizationJob | null>(null);
 
   useEffect(() => {
-    getLanguages()
-      .then(data => setLanguages(data.languages))
-      .catch(() => { });
+    getLanguages().then(setLanguages).catch(() => { });
   }, []);
 
   useEffect(() => {
     if (appState !== 'PROCESSING' || !currentJob?.job_id) return;
-
-    const pollInterval = setInterval(async () => {
-      try {
-        const job = await getJobStatus(currentJob.job_id);
+    return pollJob(
+      currentJob.job_id,
+      getToken,
+      (job) => {
         setCurrentJob(job);
-        if (job.status === 'complete') {
-          setAppState('COMPLETED');
-          clearInterval(pollInterval);
-        } else if (job.status === 'failed') {
-          setError(job.error || 'Processing failed');
+        if (job.status === 'complete') setAppState('COMPLETED');
+        if (job.status === 'failed') {
+          setError(job.error || job.message || 'Processing failed');
           setAppState('ERROR');
-          clearInterval(pollInterval);
         }
-      } catch (err) {
-        console.error('Failed to poll job status:', err);
-      }
-    }, 3000);
-
-    return () => clearInterval(pollInterval);
-  }, [appState, currentJob?.job_id]);
+      },
+      (message) => {
+        setError(message);
+        setAppState('ERROR');
+      },
+    );
+  }, [appState, currentJob?.job_id, getToken]);
 
   const handleFileSelect = useCallback((file: File) => {
     setSelectedFile(file);
@@ -237,25 +195,19 @@ export default function Home() {
       const token = await getToken();
       if (!token) throw new Error('Please sign in to upload videos');
 
-      const uploadData = await getUploadUrl(selectedFile.name, selectedFile.type, token);
-      await uploadToS3(uploadData.upload_url, selectedFile, setUploadProgress);
-
-      setFileKey(uploadData.file_key);
-      setUploadProgress(100);
-      setAppState('PROCESSING');
-
-      const response = await startLocalization(uploadData.file_key, selectedLanguage, token);
+      const fileKey = await uploadVideo(selectedFile, token, setUploadProgress);
+      const response = await startLocalization(fileKey, selectedLanguage, token);
       setCurrentJob({
         job_id: response.job_id,
         status: 'pending' as JobStatus,
         progress: 0,
         message: response.message,
-        input_file: uploadData.file_key,
+        input_file: fileKey,
         target_language: selectedLanguage,
       });
-    } catch (err: any) {
-      console.error('Processing error:', err);
-      setError(err.response?.data?.detail || err.message || 'An error occurred');
+      setAppState('PROCESSING');
+    } catch (err) {
+      setError(errorMessage(err));
       setAppState('ERROR');
     }
   };
@@ -264,10 +216,10 @@ export default function Home() {
     setAppState('IDLE');
     setSelectedFile(null);
     setUploadProgress(0);
-    setFileKey(null);
     setCurrentJob(null);
     setError(null);
   };
+
 
   return (
     <main className="min-h-screen flex flex-col">

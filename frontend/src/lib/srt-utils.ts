@@ -5,8 +5,8 @@
 
 export interface Segment {
     id?: number;
-    start_time: string;
-    end_time: string;
+    start_time: string | number;
+    end_time: string | number;
     translated_text?: string;
     original_text?: string;
 }
@@ -14,31 +14,30 @@ export interface Segment {
 /**
  * Convert time string (MM:SS or HH:MM:SS) to seconds
  */
-function timeToSeconds(time: string): number {
-    const parts = time.split(':').map(p => parseInt(p, 10));
-
-    if (parts.length === 2) {
-        // MM:SS format
-        return parts[0] * 60 + parts[1];
-    }
-    if (parts.length === 3) {
-        // HH:MM:SS format
-        return parts[0] * 3600 + parts[1] * 60 + parts[2];
-    }
+function timeToSeconds(time: string | number): number {
+    if (typeof time === 'number') return time;
+    const parts = String(time).trim().split(':').map(p => parseFloat(p));
+    if (parts.some(Number.isNaN)) return 0;
+    if (parts.length === 1) return parts[0];
+    if (parts.length === 2) return parts[0] * 60 + parts[1];          // MM:SS(.ss)
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
     return 0;
 }
 
 /**
  * Convert seconds to SRT timestamp format (HH:MM:SS,mmm)
  */
-function secondsToSrtTime(seconds: number): string {
-    const hours = Math.floor(seconds / 3600);
-    const minutes = Math.floor((seconds % 3600) / 60);
-    const secs = Math.floor(seconds % 60);
-    const ms = Math.round((seconds % 1) * 1000);
-
-    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(secs).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+export function secondsToSrtTime(seconds: number): string {
+    const totalMs = Math.max(0, Math.round(seconds * 1000));
+    const hours = Math.floor(totalMs / 3_600_000);
+    const minutes = Math.floor((totalMs % 3_600_000) / 60_000);
+    const secs = Math.floor((totalMs % 60_000) / 1000);
+    const ms = totalMs % 1000;
+    const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+    return `${pad(hours)}:${pad(minutes)}:${pad(secs)},${pad(ms, 3)}`;
 }
+
+export { timeToSeconds };
 
 /**
  * Convert Gemini JSON segments to SRT subtitle format
@@ -101,64 +100,5 @@ export function downloadSrt(segments: Segment[], fileName: string): void {
     document.body.removeChild(link);
 
     // Cleanup
-    URL.revokeObjectURL(url);
-}
-
-/**
- * Convert segments to VTT format (WebVTT - alternative subtitle format)
- * 
- * @param segments - Array of segments from Gemini analysis
- * @returns VTT formatted string
- */
-export function jsonToVtt(segments: Segment[]): string {
-    if (!segments || segments.length === 0) {
-        return '';
-    }
-
-    const vttLines = ['WEBVTT', ''];
-
-    segments.forEach((seg, index) => {
-        const startSeconds = timeToSeconds(seg.start_time);
-        const endSeconds = timeToSeconds(seg.end_time);
-        const text = seg.translated_text || seg.original_text || '';
-
-        // VTT uses dot instead of comma for milliseconds
-        const startTime = secondsToSrtTime(startSeconds).replace(',', '.');
-        const endTime = secondsToSrtTime(endSeconds).replace(',', '.');
-
-        vttLines.push(`${index + 1}`);
-        vttLines.push(`${startTime} --> ${endTime}`);
-        vttLines.push(text);
-        vttLines.push('');
-    });
-
-    return vttLines.join('\n');
-}
-
-/**
- * Trigger a browser download of VTT content
- * 
- * @param segments - Array of segments from Gemini analysis
- * @param fileName - Base filename (without extension)
- */
-export function downloadVtt(segments: Segment[], fileName: string): void {
-    const vttContent = jsonToVtt(segments);
-
-    if (!vttContent) {
-        console.warn('No segments to convert to VTT');
-        return;
-    }
-
-    const blob = new Blob([vttContent], { type: 'text/vtt;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName.replace(/\.[^/.]+$/, '') + '.vtt';
-
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-
     URL.revokeObjectURL(url);
 }

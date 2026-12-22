@@ -9,9 +9,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import axios from 'axios';
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+import { errorMessage, startShortsFromUpload, uploadVideo } from '@/lib/api';
 
 type Phase = 'idle' | 'uploading' | 'starting' | 'done' | 'error';
 
@@ -48,28 +46,11 @@ export default function ShortsUploadPage() {
 
         try {
             const token = await getToken();
+            if (!token) throw new Error('Please sign in to upload videos');
 
-            const urlRes = await axios.post(`${API_BASE}/api/video/upload-url`, {
-                file_name: file.name,
-                content_type: file.type,
-            });
-            const { upload_url, file_key } = urlRes.data;
-
-            await axios.put(upload_url, file, {
-                headers: { 'Content-Type': file.type },
-                onUploadProgress: (e) => {
-                    if (e.total) setUploadProgress(Math.round((e.loaded / e.total) * 100));
-                },
-            });
-
-            setUploadProgress(100);
+            const file_key = await uploadVideo(file, token, setUploadProgress);
             setPhase('starting');
-
-            await axios.post(
-                `${API_BASE}/api/shorts/generate-from-upload`,
-                { file_key, target_count: targetCount },
-                { headers: { Authorization: `Bearer ${token}` } }
-            );
+            await startShortsFromUpload(file_key, token, targetCount);
 
             // Track pending generation so the shorts page can show a banner
             savePending(file_key, file.name);
@@ -77,9 +58,8 @@ export default function ShortsUploadPage() {
             setPhase('done');
             setTimeout(() => router.push('/shorts'), 1500);
 
-        } catch (e: any) {
-            console.error(e);
-            setErrorMsg(e?.response?.data?.detail || e?.message || 'Something went wrong');
+        } catch (e) {
+            setErrorMsg(errorMessage(e));
             setPhase('error');
         }
     }, [getToken, targetCount, router]);

@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from 'react';
 import { useAuth, UserButton } from '@clerk/nextjs';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import {
     Scissors, Home, LayoutDashboard, Music,
     Loader2, Download, ChevronLeft, Trash2, Film,
@@ -40,13 +40,6 @@ function getPendingJobs(): PendingJob[] {
         const raw = localStorage.getItem(PENDING_JOBS_KEY);
         return raw ? JSON.parse(raw) : [];
     } catch { return []; }
-}
-
-function removePendingJob(job_id: string) {
-    try {
-        const list = getPendingJobs().filter(j => j.job_id !== job_id);
-        localStorage.setItem(PENDING_JOBS_KEY, JSON.stringify(list));
-    } catch { /* ignore */ }
 }
 
 function getPendingUploads() {
@@ -108,11 +101,9 @@ function VideoModal({ url, title, onClose }: { url: string; title: string; onClo
 // ── Language picker modal ─────────────────────────────────────────────────────
 
 function LocalizeModal({
-    clipUrl,
     clipS3Key,
     onClose,
 }: {
-    clipUrl: string;
     clipS3Key?: string;
     onClose: () => void;
 }) {
@@ -142,8 +133,8 @@ function LocalizeModal({
             }
             setDone(true);
             setTimeout(onClose, 1500);
-        } catch (e: any) {
-            alert(e.message || 'Failed to start localization');
+        } catch (e) {
+            alert(e instanceof Error ? e.message : 'Failed to start localization');
             setLoading(false);
         }
     };
@@ -256,7 +247,6 @@ function ClipCard({
             )}
             {showLocalize && clip.clip_url && (
                 <LocalizeModal
-                    clipUrl={clip.clip_url}
                     clipS3Key={clip.s3_key}
                     onClose={() => setShowLocalize(false)}
                 />

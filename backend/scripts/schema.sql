@@ -1,6 +1,5 @@
 -- Nativity.ai PostgreSQL schema
--- Run via: python scripts/setup_postgres.py
--- Run migrations via: python scripts/migrate.py
+-- Apply with: python scripts/setup_postgres.py (safe to re-run)
 
 -- ── Core table (original) ────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS videos (
@@ -32,15 +31,13 @@ CREATE INDEX IF NOT EXISTS idx_videos_status     ON videos (status);
 CREATE INDEX IF NOT EXISTS idx_videos_created_at ON videos (created_at DESC);
 
 -- ── Migration 1: audio-dub support ──────────────────────────────────────────
--- job_type: 'localization' (default) | 'audio_dub'
+-- job_type: 'localization' (default) | 'audio_dub' | 'raw_upload' (source for Shorts)
 -- dub_audio_s3_key: R2 key for the dubbed .aac file produced by the audio-only pipeline
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS job_type         TEXT DEFAULT 'localization';
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS dub_audio_s3_key TEXT;
 
--- ── Migration 2: shorts support (Phase 2 — not yet implemented) ──────────────
--- short_id links a localization job back to its source short clip.
--- If NULL → regular job (shown in Dashboard).
--- If set  → short localization (shown in Shorts tab under the parent short).
+-- ── Migration 2: shorts support ──────────────────────────────────────────────
+-- short_id is reserved (unused for now).
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS short_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_videos_short_id ON videos (short_id);
 CREATE INDEX IF NOT EXISTS idx_videos_job_type ON videos (job_type);

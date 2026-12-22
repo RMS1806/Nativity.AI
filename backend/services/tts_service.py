@@ -1,251 +1,86 @@
 """
-Text-to-Speech Service for Nativity.ai
-Generates localized audio using edge-tts (Microsoft Edge TTS)
-
-edge-tts provides high-quality, free TTS with excellent Indian language support
-and multiple voice options per language.
+Text-to-speech with edge-tts (Microsoft neural voices, free).
 """
 
 import asyncio
-import edge_tts
 import os
-import tempfile
-from pathlib import Path
-from typing import Optional, List
 from dataclasses import dataclass
+from typing import List
+
+import edge_tts
+
+from config import LANGUAGES
+
+TTS_RETRIES = 3          # edge-tts occasionally drops a connection
+TTS_CONCURRENCY = 4      # parallel synthesis requests per job
 
 
 @dataclass
 class AudioSegment:
-    """Represents a generated audio segment"""
     text: str
     file_path: str
     start_time: str
     end_time: str
-    duration_ms: int
-    language: str
+
+
+def get_voice(language: str, gender: str = "female") -> str:
+    """Voice name for a language and gender; falls back to Hindi / female."""
+    voices = LANGUAGES.get((language or "").lower(), LANGUAGES["hindi"])["voices"]
+    return voices.get(gender, voices["female"])
+
+
+def resolve_gender(tts_instructions: dict) -> str:
+    """Gemini may answer male, female or mixed; mixed falls back to female."""
+    gender = (tts_instructions or {}).get("recommended_voice_gender", "female")
+    return gender if gender in ("male", "female") else "female"
 
 
 class TTSService:
-    """
-    Text-to-Speech service using edge-tts
-    Supports multiple Indian languages with natural-sounding voices
-    """
-    
-    # Voice mapping for Indian languages
-    # Format: language_code -> (voice_name, display_name)
-    VOICE_MAP = {
-        "hindi": {
-            "male": "hi-IN-MadhurNeural",
-            "female": "hi-IN-SwaraNeural"
-        },
-        "tamil": {
-            "male": "ta-IN-ValluvarNeural",
-            "female": "ta-IN-PallaviNeural"
-        },
-        "bengali": {
-            "male": "bn-IN-BashkarNeural",
-            "female": "bn-IN-TanishaaNeural"
-        },
-        "telugu": {
-            "male": "te-IN-MohanNeural",
-            "female": "te-IN-ShrutiNeural"
-        },
-        "marathi": {
-            "male": "mr-IN-ManoharNeural",
-            "female": "mr-IN-AarohiNeural"
-        },
-        "english": {
-            "male": "en-IN-PrabhatNeural",
-            "female": "en-IN-NeerjaNeural"
-        }
-    }
-    
-    def __init__(self, output_dir: Optional[str] = None):
-        """
-        Initialize TTS service
-        
-        Args:
-            output_dir: Directory for storing generated audio files
-        """
-        self.output_dir = output_dir or tempfile.mkdtemp(prefix="nativity_tts_")
+
+    def __init__(self, output_dir: str):
+        self.output_dir = output_dir
         os.makedirs(self.output_dir, exist_ok=True)
-    
-    def get_voice(self, language: str, gender: str = "female") -> str:
+
+    async def synthesize(self, text: str, voice: str, file_path: str) -> None:
+        """Write speech for `text` to file_path (mp3). Raises after TTS_RETRIES failures."""
+        last_err: Exception | None = None
+        for attempt in range(TTS_RETRIES):
+            try:
+                await edge_tts.Communicate(text=text, voice=voice).save(file_path)
+                if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
+                    return
+                last_err = RuntimeError("edge-tts produced an empty file")
+            except Exception as err:
+                last_err = err
+            await asyncio.sleep(1 + attempt)
+        raise RuntimeError(f"TTS failed after {TTS_RETRIES} attempts: {last_err}")
+
+    async def generate_segments(self, segments: List[dict], language: str, gender: str = "female") -> List[AudioSegment]:
         """
-        Get the appropriate voice for a language
-        
-        Args:
-            language: Target language code
-            gender: 'male' or 'female'
-        
-        Returns:
-            Voice name string
+        Synthesize every segment that has translated text, in timeline order.
+        A segment that still fails after retries is skipped (logged) so one bad
+        line doesn't fail the whole job.
         """
-        lang_voices = self.VOICE_MAP.get(language.lower(), self.VOICE_MAP["hindi"])
-        return lang_voices.get(gender, lang_voices["female"])
-    
-    async def generate_audio_segment(
-        self,
-        text: str,
-        language: str,
-        file_path: str,
-        gender: str = "female",
-        rate: str = "+0%",
-        pitch: str = "+0Hz"
-    ) -> dict:
-        """
-        Generate a single audio segment from text
-        
-        Args:
-            text: Text to convert to speech
-            language: Target language (hindi, tamil, bengali, etc.)
-            file_path: Path to save the audio file
-            gender: Voice gender preference
-            rate: Speech rate adjustment (e.g., "+10%", "-5%")
-            pitch: Pitch adjustment
-        
-        Returns:
-            dict with file_path, duration, and status
-        """
-        try:
-            voice = self.get_voice(language, gender)
-            
-            # Ensure directory exists
-            os.makedirs(os.path.dirname(file_path), exist_ok=True)
-            
-            # Create communicator with voice settings
-            communicate = edge_tts.Communicate(
-                text=text,
-                voice=voice,
-                rate=rate,
-                pitch=pitch
-            )
-            
-            # Generate and save audio
-            await communicate.save(file_path)
-            
-            # Get audio duration (optional - requires pydub)
-            duration_ms = await self._get_audio_duration(file_path)
-            
-            return {
-                "success": True,
-                "file_path": file_path,
-                "voice": voice,
-                "language": language,
-                "duration_ms": duration_ms,
-                "text_length": len(text)
-            }
-            
-        except Exception as e:
-            return {
-                "success": False,
-                "error": str(e),
-                "file_path": file_path
-            }
-    
-    async def generate_segments_from_analysis(
-        self,
-        segments: List[dict],
-        language: str,
-        gender: str = "female"
-    ) -> List[AudioSegment]:
-        """
-        Generate audio for all segments from Gemini analysis
-        
-        Args:
-            segments: List of segment dicts from Gemini analysis
-            language: Target language
-            gender: Voice gender preference
-        
-        Returns:
-            List of AudioSegment objects
-        """
-        audio_segments = []
-        
-        for i, segment in enumerate(segments):
-            # Generate unique filename
-            filename = f"segment_{i:04d}.mp3"
-            file_path = os.path.join(self.output_dir, filename)
-            
-            # Get translated text
-            text = segment.get("translated_text", "")
+        voice = get_voice(language, gender)
+        semaphore = asyncio.Semaphore(TTS_CONCURRENCY)
+
+        async def one(index: int, segment: dict):
+            text = (segment.get("translated_text") or "").strip()
             if not text:
-                continue
-            
-            # Generate audio
-            result = await self.generate_audio_segment(
+                return None
+            path = os.path.join(self.output_dir, f"segment_{index:04d}.mp3")
+            async with semaphore:
+                try:
+                    await self.synthesize(text, voice, path)
+                except Exception as err:
+                    print(f"[TTS] segment {index} skipped: {err}")
+                    return None
+            return AudioSegment(
                 text=text,
-                language=language,
-                file_path=file_path,
-                gender=gender
+                file_path=path,
+                start_time=segment.get("start_time", "00:00"),
+                end_time=segment.get("end_time", "00:00"),
             )
-            
-            if result["success"]:
-                audio_segments.append(AudioSegment(
-                    text=text,
-                    file_path=file_path,
-                    start_time=segment.get("start_time", "00:00"),
-                    end_time=segment.get("end_time", "00:00"),
-                    duration_ms=result.get("duration_ms", 0),
-                    language=language
-                ))
-        
-        return audio_segments
-    
-    async def _get_audio_duration(self, file_path: str) -> int:
-        """
-        Get audio duration in milliseconds
-        Falls back to 0 if pydub is not available
-        """
-        try:
-            from pydub import AudioSegment as PydubSegment
-            audio = PydubSegment.from_mp3(file_path)
-            return len(audio)
-        except ImportError:
-            # pydub not installed, return 0
-            return 0
-        except Exception:
-            return 0
-    
-    @staticmethod
-    async def list_available_voices(language_filter: Optional[str] = None) -> List[dict]:
-        """
-        List all available voices from edge-tts
-        
-        Args:
-            language_filter: Optional filter by language code (e.g., 'hi-IN')
-        
-        Returns:
-            List of voice info dicts
-        """
-        voices = await edge_tts.list_voices()
-        
-        if language_filter:
-            voices = [v for v in voices if language_filter.lower() in v["Locale"].lower()]
-        
-        return [
-            {
-                "name": v["ShortName"],
-                "locale": v["Locale"],
-                "gender": v["Gender"],
-                "friendly_name": v["FriendlyName"]
-            }
-            for v in voices
-        ]
-    
-    def cleanup(self):
-        """Remove all generated audio files"""
-        import shutil
-        if os.path.exists(self.output_dir):
-            shutil.rmtree(self.output_dir)
 
-
-# Singleton instance
-tts_service = TTSService()
-
-
-# Convenience function for synchronous usage
-def generate_audio_sync(text: str, language: str, file_path: str, gender: str = "female") -> dict:
-    """Synchronous wrapper for generate_audio_segment"""
-    return asyncio.run(tts_service.generate_audio_segment(text, language, file_path, gender))
+        results = await asyncio.gather(*(one(i, s) for i, s in enumerate(segments)))
+        return [r for r in results if r is not None]

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useRef } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { useAuth, UserButton } from '@clerk/nextjs';
 import { motion } from 'framer-motion';
 import {
@@ -8,9 +8,7 @@ import {
     AlertCircle, Loader2, Download, ArrowLeft, Scissors,
 } from 'lucide-react';
 import Link from 'next/link';
-import axios from 'axios';
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+import { errorMessage, pollJob, startLocalization, uploadVideo } from '@/lib/api';
 
 const LANGUAGES = [
     { code: 'hindi',   name: 'Hindi',   native: 'हिंदी' },
@@ -26,8 +24,8 @@ interface JobResult {
     status: string;
     progress: number;
     message: string;
-    results?: { output_url?: string; dub_audio_url?: string; file_size_mb?: number };
-    error?: string;
+    results?: { output_url?: string | null; dub_audio_url?: string | null; file_size_mb?: number | null };
+    error?: string | null;
 }
 
 export default function AudioDubPage() {
@@ -38,35 +36,14 @@ export default function AudioDubPage() {
     const [jobResult, setJobResult] = useState<JobResult | null>(null);
     const [errorMsg, setErrorMsg] = useState('');
     const fileInputRef = useRef<HTMLInputElement>(null);
-    const pollerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+    const stopPollRef = useRef<(() => void) | null>(null);
 
     const stopPoller = () => {
-        if (pollerRef.current) {
-            clearInterval(pollerRef.current);
-            pollerRef.current = null;
-        }
+        stopPollRef.current?.();
+        stopPollRef.current = null;
     };
 
-    const pollJob = useCallback((jobId: string) => {
-        stopPoller();
-        pollerRef.current = setInterval(async () => {
-            try {
-                const res = await axios.get(`${API_BASE}/api/video/job/${jobId}`);
-                const data: JobResult = res.data;
-                setJobResult(data);
-                if (data.status === 'complete') {
-                    stopPoller();
-                    setPhase('done');
-                } else if (data.status === 'failed') {
-                    stopPoller();
-                    setErrorMsg(data.message || data.error || 'Job failed');
-                    setPhase('error');
-                }
-            } catch (e) {
-                console.error('Poll error', e);
-            }
-        }, 3000);
-    }, []);
+    useEffect(() => stopPoller, []);
 
     const handleFile = useCallback(async (file: File) => {
         if (!file.type.startsWith('video/')) {
@@ -82,42 +59,36 @@ export default function AudioDubPage() {
 
         try {
             const token = await getToken();
+            if (!token) throw new Error('Please sign in to upload videos');
 
-            // 1. Get presigned URL
-            const urlRes = await axios.post(`${API_BASE}/api/video/upload-url`, {
-                file_name: file.name,
-                content_type: file.type,
-            });
-            const { upload_url, file_key } = urlRes.data;
-
-            // 2. Upload directly to S3
-            await axios.put(upload_url, file, {
-                headers: { 'Content-Type': file.type },
-                onUploadProgress: (e) => {
-                    if (e.total) setUploadProgress(Math.round((e.loaded / e.total) * 100));
-                },
-            });
-
-            setUploadProgress(100);
+            const fileKey = await uploadVideo(file, token, setUploadProgress);
             setPhase('processing');
 
-            // 3. Start audio-only localization
-            const jobRes = await axios.post(
-                `${API_BASE}/api/video/localize-audio`,
-                { file_key, target_language: language },
-                { headers: { Authorization: `Bearer ${token}` } }
-            );
-            const { job_id } = jobRes.data;
-
+            const { job_id } = await startLocalization(fileKey, language, token, true);
             setJobResult({ status: 'pending', progress: 5, message: 'Starting…' });
-            pollJob(job_id);
 
-        } catch (e: any) {
-            console.error(e);
-            setErrorMsg(e?.response?.data?.detail || e?.message || 'Something went wrong');
+            stopPoller();
+            stopPollRef.current = pollJob(
+                job_id,
+                getToken,
+                (job) => {
+                    setJobResult(job);
+                    if (job.status === 'complete') setPhase('done');
+                    if (job.status === 'failed') {
+                        setErrorMsg(job.error || job.message || 'Job failed');
+                        setPhase('error');
+                    }
+                },
+                (message) => {
+                    setErrorMsg(message);
+                    setPhase('error');
+                },
+            );
+        } catch (e) {
+            setErrorMsg(errorMessage(e));
             setPhase('error');
         }
-    }, [language, getToken, pollJob]);
+    }, [language, getToken]);
 
     const onDrop = useCallback(
         (e: React.DragEvent) => {

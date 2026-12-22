@@ -1,71 +1,39 @@
 # Dependencies
 node_modules/
+.venv/
+venv/
+
+# Python
 __pycache__/
 *.pyc
-venv/
-.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+backend/tests/.media_cache/
 
-# Environment variables
+# Environment
 .env
 .env.local
 .env.*.local
 
-# IDE
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Build outputs
+# Build output
 .next/
 out/
 dist/
 build/
-*.egg-info/
+*.tsbuildinfo
+next-env.d.ts
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
 
 # Logs
 *.log
 npm-debug.log*
 
-# Testing
-.coverage
-htmlcov/
-.pytest_cache/
-
-# Misc
-*.bak
-*.tmp
-
-# Terraform
-**/.terraform/
-*.tfstate
-*.tfstate.*
-terraform.tfvars
-
-# Terraform plans
-*.tfplan
-
-# Lambda build artifacts
-*.zip
-
-# Python
-__pycache__/
-*.pyc
-
-# Temporary folders
-temp_lambda/
-test_video_processor/
-
-# Test files
-test-video.txt
-
-# Outputs
-deployment-outputs.txt
-
-# OS
-.DS_Store
-Thumbs.db
+# Local tooling
+.claude/

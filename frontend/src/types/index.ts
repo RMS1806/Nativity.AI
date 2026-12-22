@@ -1,15 +1,14 @@
 // Types for Nativity.ai frontend
+import type { CulturalInsight } from '@/components/CulturalReport';
 
 export type AppState = 'IDLE' | 'UPLOADING' | 'PROCESSING' | 'COMPLETED' | 'ERROR';
 
 export type JobStatus =
     | 'pending'
-    | 'uploading'
     | 'analyzing'
     | 'generating_audio'
     | 'stitching'
     | 'complete'
-    | 'needs_review'
     | 'failed';
 
 export interface Language {
@@ -55,17 +54,20 @@ export interface LocalizationJob {
     message: string;
     input_file: string;
     target_language: string;
-    output_file?: string;
-    error?: string;
+    job_type?: string;
+    error?: string | null;
     results?: {
-        output_url?: string;
-        whatsapp_url?: string;
-        dub_audio_url?: string;
-        file_size_mb?: number;
+        output_url?: string | null;
+        whatsapp_url?: string | null;
+        dub_audio_url?: string | null;
+        subtitle_url?: string | null;
+        file_size_mb?: number | null;
+        is_audio_only?: boolean;
         cultural_report?: CulturalReport;
         analysis?: {
             segments: VideoSegment[];
             cultural_report: CulturalReport;
+            cultural_analysis?: CulturalInsight[];
         };
     };
 }
@@ -73,7 +75,6 @@ export interface LocalizationJob {
 export interface UploadResponse {
     upload_url: string;
     file_key: string;
-    bucket: string;
     expires_in: number;
 }
 
