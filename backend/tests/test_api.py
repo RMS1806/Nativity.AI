@@ -41,7 +41,7 @@ def test_public_routes(client):
     health = client.get("/api/health").json()
     assert set(health["services"]) == {"gemini", "storage", "database", "ffmpeg"}
     codes = [l["code"] for l in client.get("/api/video/languages").json()["languages"]]
-    assert codes == ["hindi", "tamil", "bengali", "telugu", "marathi"]
+    assert codes == ["hindi", "tamil", "bengali", "telugu", "marathi", "gujarati", "kannada", "malayalam", "urdu"]
 
 
 def test_upload_url_is_scoped_to_user(client):
