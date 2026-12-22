@@ -115,6 +115,18 @@ export interface ShortsSource {
     last_created_at: string;
 }
 
+/** Shorts being cut from a video, or a run that failed (until retried or dismissed). */
+export interface ShortsRun {
+    run_id: string;
+    source_job_id: string;
+    source_title: string;
+    status: JobStatus;
+    progress: number;
+    message: string;
+    error?: string | null;
+    created_at: string;
+}
+
 export interface ShortClip {
     short_id: string;
     source_job_id: string;

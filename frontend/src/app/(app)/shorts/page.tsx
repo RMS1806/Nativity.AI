@@ -1,23 +1,95 @@
 'use client';
 
 import Link from 'next/link';
-import { Suspense, useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@clerk/nextjs';
-import { ArrowLeft, ChevronRight, Download, Languages, Scissors, Trash2 } from 'lucide-react';
+import { AlertCircle, ArrowLeft, ChevronRight, Download, Languages, Scissors, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dropzone } from '@/components/dropzone';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { RenameField } from '@/components/rename';
 import { Button, LinkButton, PageHeader, Panel, Skeleton, Spinner } from '@/components/ui';
 import {
-    deleteShort, errorMessage, getJob, getShorts, renameProject, renameShort, getShortsSources, startLocalization, startShortsFromUpload, uploadVideo,
+    deleteShort, dismissShortsRun, errorMessage, getJob, getShorts, getShortsRuns, renameProject, renameShort, getShortsSources,
+    retryShortsRun, startLocalization, startShortsFromUpload, uploadVideo,
 } from '@/lib/api';
 import { cn, fileName, formatClock, formatWhen } from '@/lib/format';
 import { LANGUAGES, languageName } from '@/lib/languages';
-import type { ShortClip, ShortsSource } from '@/types';
+import type { ShortClip, ShortsRun, ShortsSource } from '@/types';
 
-const WAIT_LIMIT_MS = 6 * 60 * 1000;
+/* ── Shorts being cut ─────────────────────────────────────────────────── */
+
+/** Runs in progress or failed. Polls while one is going; onFinished fires when one completes. */
+function useShortsRuns(onFinished?: () => void) {
+    const { getToken } = useAuth();
+    const [runs, setRuns] = useState<ShortsRun[] | null>(null);
+    const previous = useRef<ShortsRun[] | null>(null);
+    const finished = useRef(onFinished);
+    useEffect(() => { finished.current = onFinished; }, [onFinished]);
+
+    const load = useCallback(() => getShortsRuns(getToken).then((next) => {
+        const before = previous.current;
+        previous.current = next;
+        setRuns(next);
+        if (before?.some((r) => r.status !== 'failed' && !next.some((n) => n.run_id === r.run_id))) finished.current?.();
+    }, () => setRuns((r) => r ?? [])), [getToken]);
+
+    useEffect(() => { void load(); }, [load]);
+    const active = runs?.some((r) => r.status !== 'failed') ?? false;
+    useEffect(() => {
+        if (!active) return;
+        const timer = setInterval(load, 4000);
+        return () => clearInterval(timer);
+    }, [active, load]);
+    return { runs, reload: load };
+}
+
+function RunRow({ run, onChanged, showTitle = true }: { run: ShortsRun; onChanged: () => void; showTitle?: boolean }) {
+    const { getToken } = useAuth();
+    const [busy, setBusy] = useState(false);
+    const failed = run.status === 'failed';
+
+    const act = async (action: 'retry' | 'dismiss') => {
+        setBusy(true);
+        try {
+            if (action === 'retry') await retryShortsRun(run.run_id, getToken);
+            else await dismissShortsRun(run.run_id, getToken);
+            onChanged();
+        } catch (err) {
+            toast.error(errorMessage(err, action === 'retry' ? 'Could not start again.' : 'Could not dismiss this.'));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return (
+        <li className="flex items-center gap-4 px-5 py-3.5">
+            <span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-sunken">
+                {failed ? <AlertCircle className="size-[18px] text-bad" strokeWidth={1.75} aria-hidden /> : <Spinner className="size-[18px] text-accent" />}
+            </span>
+            <div className="min-w-0 flex-1">
+                <div className="truncate text-sm font-medium">
+                    {failed ? 'Could not cut Shorts' : 'Cutting Shorts'}{showTitle && <> from {run.source_title}</>}
+                </div>
+                <div className="mt-0.5 text-[13px] text-ink-3" aria-live="polite">
+                    {failed ? (run.error || 'Something went wrong.') : <>{run.message || 'Starting...'} You can leave this page; the Shorts appear here when they are cut.</>}
+                </div>
+                {!failed && (
+                    <div className="mt-2 h-1 overflow-hidden rounded-full bg-sunken" role="progressbar" aria-valuenow={run.progress} aria-valuemin={0} aria-valuemax={100} aria-label="Progress">
+                        <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${Math.max(run.progress, 4)}%` }} />
+                    </div>
+                )}
+            </div>
+            {failed && (
+                <div className="flex shrink-0 items-center gap-1">
+                    <Button variant="secondary" size="sm" onClick={() => act('retry')} loading={busy}>Try again</Button>
+                    <Button variant="ghost" size="sm" onClick={() => act('dismiss')} disabled={busy}>Dismiss</Button>
+                </div>
+            )}
+        </li>
+    );
+}
 
 /* ── Cut from a new upload ────────────────────────────────────────────── */
 
@@ -145,16 +217,14 @@ function ClipCard({ clip, onDelete }: { clip: ShortClip; onDelete: (c: ShortClip
 
 /* ── Clips of one source ──────────────────────────────────────────────── */
 
-function SourceClips({ sourceId, waiting, sourceName }: { sourceId: string; waiting: boolean; sourceName: string | null }) {
+function SourceClips({ sourceId, sourceName }: { sourceId: string; sourceName: string | null }) {
     const { getToken } = useAuth();
     const [renamedTo, setRenamedTo] = useState<string | null>(null);
     const [renaming, setRenaming] = useState(false);
     const title = renamedTo ?? sourceName ?? 'Shorts';
     const [clips, setClips] = useState<ShortClip[] | null>(null);
-    const [startedAt] = useState(() => Date.now());
     const [pending, setPending] = useState<ShortClip | null>(null);
     const [deleting, setDeleting] = useState(false);
-    const [now, setNow] = useState(() => Date.now());
 
     const load = useCallback(() => getShorts(sourceId, getToken).then(
         setClips,
@@ -162,13 +232,8 @@ function SourceClips({ sourceId, waiting, sourceName }: { sourceId: string; wait
     ), [sourceId, getToken]);
 
     useEffect(() => { void load(); }, [load]);
-
-    const stillLooking = waiting && (clips?.length ?? 0) === 0 && now - startedAt < WAIT_LIMIT_MS;
-    useEffect(() => {
-        if (!stillLooking) return;
-        const timer = setInterval(() => { setNow(Date.now()); void load(); }, 6000);
-        return () => clearInterval(timer);
-    }, [stillLooking, load]);
+    const { runs, reload: reloadRuns } = useShortsRuns(load);
+    const myRuns = runs?.filter((r) => r.source_job_id === sourceId) ?? [];
 
     const remove = async () => {
         if (!pending) return;
@@ -208,23 +273,19 @@ function SourceClips({ sourceId, waiting, sourceName }: { sourceId: string; wait
                 </div>
             )}
 
-            {clips && clips.length === 0 && (
+            {myRuns.length > 0 && (
+                <Panel className="mb-6 overflow-hidden">
+                    <ul className="divide-y divide-line">
+                        {myRuns.map((r) => <RunRow key={r.run_id} run={r} onChanged={reloadRuns} showTitle={false} />)}
+                    </ul>
+                </Panel>
+            )}
+
+            {clips && clips.length === 0 && myRuns.length === 0 && runs !== null && (
                 <Panel className="flex flex-col items-center px-6 py-14 text-center">
-                    {stillLooking ? (
-                        <>
-                            <Spinner className="size-6 text-accent" />
-                            <h2 className="mt-4 text-[17px] font-semibold">Finding the best moments</h2>
-                            <p className="mt-1.5 max-w-sm text-sm text-ink-3">This usually takes a minute or two. You can leave this page; the Shorts appear here when they are cut.</p>
-                        </>
-                    ) : (
-                        <>
-                            <h2 className="text-[17px] font-semibold">No Shorts here yet</h2>
-                            <p className="mt-1.5 max-w-sm text-sm text-ink-3">
-                                {waiting ? 'Cutting is taking longer than usual, or no clear moments were found. Refresh in a minute, or try another video.' : 'Shorts cut from this video appear here.'}
-                            </p>
-                            <Button variant="secondary" className="mt-5" onClick={load}>Refresh</Button>
-                        </>
-                    )}
+                    <h2 className="text-[17px] font-semibold">No Shorts here yet</h2>
+                    <p className="mt-1.5 max-w-sm text-sm text-ink-3">Shorts cut from this video appear here.</p>
+                    <Button variant="secondary" className="mt-5" onClick={load}>Refresh</Button>
                 </Panel>
             )}
 
@@ -261,9 +322,11 @@ function Shorts() {
     // The source's own name, known even before its first Short exists.
     const [sourceName, setSourceName] = useState<{ id: string; name: string } | null>(null);
 
-    useEffect(() => {
+    const loadSources = useCallback(() => {
         getShortsSources(getToken).then(setSources).catch((err) => setError(errorMessage(err, 'Could not load your Shorts.')));
-    }, [getToken, sourceId]);
+    }, [getToken]);
+    useEffect(() => { loadSources(); }, [loadSources, sourceId]);
+    const { runs, reload: reloadRuns } = useShortsRuns(loadSources);
 
     useEffect(() => {
         if (!sourceId) return;
@@ -273,7 +336,7 @@ function Shorts() {
     if (sourceId) {
         const source = sources?.find((s) => s.source_job_id === sourceId);
         const name = sourceName?.id === sourceId ? sourceName.name : source ? (source.display_name || fileName(source.input_file)) : null;
-        return <SourceClips key={sourceId} sourceId={sourceId} waiting={params.get('new') === '1'} sourceName={name} />;
+        return <SourceClips key={sourceId} sourceId={sourceId} sourceName={name} />;
     }
 
     return (
@@ -288,13 +351,21 @@ function Shorts() {
 
             {error && <Panel className="p-5 text-sm text-bad">{error}</Panel>}
 
+            {runs && runs.length > 0 && (
+                <Panel className="mb-6 overflow-hidden">
+                    <ul className="divide-y divide-line">
+                        {runs.map((r) => <RunRow key={r.run_id} run={r} onChanged={reloadRuns} />)}
+                    </ul>
+                </Panel>
+            )}
+
             {!sources && !error && (
                 <Panel className="divide-y divide-line">
                     {[0, 1].map((i) => <div key={i} className="px-5 py-4"><Skeleton className="h-3.5 w-1/3" /></div>)}
                 </Panel>
             )}
 
-            {sources && sources.length === 0 && !showUpload && (
+            {sources && sources.length === 0 && !showUpload && !runs?.length && (
                 <Panel className="flex flex-col items-center px-6 py-16 text-center">
                     <span className="mb-4 grid size-12 place-items-center rounded-full bg-sunken">
                         <Scissors className="size-5 text-ink-2" strokeWidth={1.75} aria-hidden />

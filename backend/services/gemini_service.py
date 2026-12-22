@@ -263,9 +263,10 @@ Respond ONLY with a JSON object with exactly these keys:
         result["language"] = target_language
         return result
 
-    def generate_shorts_suggestions(self, video_url: str, target_count: int = 5, video_duration_s: float = 0) -> dict:
+    def generate_shorts_suggestions(self, video_path: str, target_count: int = 5, video_duration_s: float = 0) -> dict:
         """
-        Pick the best standalone moments for Shorts/Reels.
+        Pick the best standalone moments for Shorts/Reels from a local video
+        (uploaded through the Files API, then deleted).
         Returns {"clips": [{title, start_time_s, end_time_s, description}]} or {"error": ...}.
         """
         if not self.is_configured():
@@ -305,13 +306,17 @@ Return a JSON object with exactly this structure:
 
 Return up to {target_count} clips ordered by engagement potential (best first). If the video is too short for {target_count} non-overlapping clips, return fewer."""
 
+        uploaded = None
         try:
-            video_part = types.Part.from_uri(file_uri=video_url, mime_type="video/mp4")
-            data = self._generate_json([video_part, prompt])
+            uploaded = self._upload_file(video_path)
+            data = self._generate_json([uploaded, prompt])
         except GeminiError as err:
             return {"error": str(err)}
         except Exception as err:
             return {"error": f"Shorts analysis failed: {err}"}
+        finally:
+            if uploaded is not None:
+                self._delete_file(uploaded)
         clips = data.get("clips", []) if isinstance(data, dict) else []
         return {"clips": [c for c in clips if isinstance(c, dict)]}
 

@@ -111,14 +111,15 @@ class FakeDB:
     def is_configured(self):
         return True
 
-    def create_job(self, job_id, user_id, input_file, target_language, job_type="localization", message=""):
+    def create_job(self, job_id, user_id, input_file, target_language, job_type="localization", message="",
+                   source_job_id=None):
         self.videos[job_id] = dict(
             job_id=job_id, user_id=user_id, input_file=input_file, target_language=target_language,
             job_type=job_type, status="pending", progress=0, message=message, error_message=None,
             output_url=None, output_s3_key=None, whatsapp_url=None, subtitle_s3_key=None,
             dub_audio_s3_key=None, file_size_mb=None, segments_count=None, words_localized=None,
             cultural_report=None, cultural_analysis=None, draft_segments=None, display_name=None,
-            created_at=_now(), updated_at=_now(),
+            short_id=source_job_id, created_at=_now(), updated_at=_now(),
         )
 
     def update_progress(self, job_id, status, progress, message):
@@ -160,6 +161,11 @@ class FakeDB:
         rows = [r for r in self.videos.values()
                 if r["user_id"] == user_id and (r["job_type"] or "localization") in ("localization", "audio_dub")]
         return copy.deepcopy(sorted(rows, key=lambda r: r["created_at"], reverse=True)[:limit])
+
+    def get_shorts_runs(self, user_id):
+        rows = [r for r in self.videos.values()
+                if r["user_id"] == user_id and r["job_type"] == "shorts" and r["status"] != "complete"]
+        return copy.deepcopy(sorted(rows, key=lambda r: r["created_at"], reverse=True))
 
     def set_whatsapp_key(self, job_id, key):
         self.videos[job_id]["whatsapp_url"] = key

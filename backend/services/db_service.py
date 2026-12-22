@@ -56,15 +56,15 @@ class DBService:
     # ── Jobs ─────────────────────────────────────────────────────────────────
 
     def create_job(self, job_id: str, user_id: str, input_file: str, target_language: str,
-                   job_type: str = "localization", message: str = "") -> None:
+                   job_type: str = "localization", message: str = "", source_job_id: Optional[str] = None) -> None:
         now = utc_now()
         self._execute(
             """
             INSERT INTO videos (job_id, user_id, input_file, target_language, job_type,
-                                status, progress, message, created_at, updated_at)
-            VALUES (%s, %s, %s, %s, %s, 'pending', 0, %s, %s, %s)
+                                status, progress, message, short_id, created_at, updated_at)
+            VALUES (%s, %s, %s, %s, %s, 'pending', 0, %s, %s, %s, %s)
             """,
-            (job_id, user_id, input_file, target_language, job_type, message, now, now),
+            (job_id, user_id, input_file, target_language, job_type, message, source_job_id, now, now),
         )
 
     def update_progress(self, job_id: str, status: Optional[str], progress: Optional[int],
@@ -175,6 +175,19 @@ class DBService:
         rows, _ = self._execute(
             "SELECT * FROM shorts WHERE source_job_id = %s AND user_id = %s ORDER BY start_time_s ASC",
             (source_job_id, user_id),
+            fetch="all",
+        )
+        return [dict(r) for r in rows or []]
+
+    def get_shorts_runs(self, user_id: str) -> List[Dict[str, Any]]:
+        """The user's Shorts runs that are still going or failed (finished ones show as clips)."""
+        rows, _ = self._execute(
+            """
+            SELECT * FROM videos
+            WHERE user_id = %s AND job_type = 'shorts' AND status <> 'complete'
+            ORDER BY created_at DESC
+            """,
+            (user_id,),
             fetch="all",
         )
         return [dict(r) for r in rows or []]

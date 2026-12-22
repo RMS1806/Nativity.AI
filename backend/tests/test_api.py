@@ -277,3 +277,36 @@ def test_run_whatsapp_copy_end_to_end(fake_db, fake_storage, tmp_path):
     assert tasks.whatsapp_status("j") is None
     assert fake_db.videos["j"]["whatsapp_url"] == "outputs/j/whatsapp_hindi.mp4"
     assert "outputs/j/whatsapp_hindi.mp4" in fake_storage.objects
+
+
+def test_shorts_runs_show_progress_failure_retry_and_dismiss(client, fake_db):
+    fake_db.create_job("src", "user_a", own_key("talk.mp4"), "hindi")
+    fake_db.complete_job("src", output_s3_key="outputs/src/v.mp4", results={})
+    body = client.post("/api/shorts/generate", json={"source_job_id": "src"}).json()
+    run_id = body["run_id"]
+    assert client.started[-1] == ("shorts", (run_id, "src", "user_a", "outputs/src/v.mp4", 5))
+
+    runs = client.get("/api/shorts/runs").json()["runs"]
+    assert [(r["run_id"], r["status"], r["source_job_id"], r["source_title"]) for r in runs] == \
+        [(run_id, "pending", "src", "talk.mp4")]
+    assert client.delete(f"/api/shorts/runs/{run_id}").status_code == 400      # still going
+
+    fake_db.fail_job(run_id, "Processing failed: no moments", "no moments")
+    run = client.get("/api/shorts/runs").json()["runs"][0]
+    assert run["status"] == "failed" and run["error"] == "no moments"
+
+    retried = client.post(f"/api/shorts/runs/{run_id}/retry").json()
+    assert run_id not in fake_db.videos and retried["source_job_id"] == "src"
+    assert client.started[-1][1][0] == retried["run_id"]
+
+    fake_db.fail_job(retried["run_id"], "x", "x")
+    assert client.delete(f"/api/shorts/runs/{retried['run_id']}").status_code == 200
+    assert client.get("/api/shorts/runs").json()["runs"] == []
+    # Runs never show up as projects.
+    assert all(v["job_id"] == "src" for v in client.get("/api/video/history").json()["videos"])
+
+
+def test_other_users_runs_are_hidden(client, fake_db):
+    fake_db.create_job("r1", "user_b", "outputs/x/v.mp4", "original", "shorts", source_job_id="x")
+    assert client.get("/api/shorts/runs").json()["runs"] == []
+    assert client.post("/api/shorts/runs/r1/retry").status_code == 404

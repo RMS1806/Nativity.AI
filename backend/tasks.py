@@ -151,6 +151,7 @@ def _fit_clips(job_id: str, tts: TTSService, clips: list, segments: list, langua
         return {c.index: by_path[c.file_path] for c in clips if c.file_path in by_path}
 
     planned = plan()
+    tightened = 0
     too_long = [c for c in clips if c.index in planned and planned[c.index].needed_tempo > SHORTEN_ABOVE]
     if too_long:
         job_service.update(job_id, message=f"Tightening {len(too_long)} long lines...")
@@ -164,6 +165,7 @@ def _fit_clips(job_id: str, tts: TTSService, clips: list, segments: list, langua
         elif shorter:
             for clip in asyncio.run(tts.revoice(clips, shorter, {})):
                 segments[clip.index]["translated_text"] = clip.text
+                tightened += 1
             planned = plan()
 
     rates = {}
@@ -173,7 +175,8 @@ def _fit_clips(job_id: str, tts: TTSService, clips: list, segments: list, langua
             rates[clip.index] = min(MAX_RATE_PERCENT, 5 * math.ceil((line.needed_tempo - 1) * 100 / 5))
     if rates:
         asyncio.run(tts.revoice(clips, {}, rates))
-    print(f"[Job {job_id[:8]}] fitting: {len(too_long)} lines tightened, {len(rates)} voiced faster")
+    print(f"[Job {job_id[:8]}] fitting: {len(too_long)} lines too long, {tightened} rewritten shorter, "
+          f"{len(rates)} voiced faster")
 
 
 def _words(segments: list) -> int:
@@ -394,30 +397,50 @@ def _localize_audio(job_id: str, file_key: str, language: str) -> None:
         print(f"[Job {job_id[:8]}] audio dub complete")
 
 
-def run_shorts_generation(source_job_id: str, user_id: str, video_key: str, target_count: int = 5) -> None:
-    """Cut Shorts from a stored video. Runs without a job record; failures are logged."""
-    _cleanup_stale_temp_dirs()
-    with _pipeline_lock:
-        try:
-            created = generate_shorts(source_job_id, user_id, video_key, target_count)
-            print(f"[Shorts {source_job_id[:8]}] created {created} clip(s)")
-        except Exception as err:
-            print(f"[Shorts {source_job_id[:8]}] failed: {err}")
+def run_shorts_generation(run_id: str, source_job_id: str, user_id: str, video_key: str,
+                          target_count: int = 5) -> None:
+    """Cut Shorts from a stored video, tracked as a 'shorts' job (run_id) like any other job."""
+    _run_job(run_id, lambda: _cut_shorts(run_id, source_job_id, user_id, video_key, target_count))
 
 
-def generate_shorts(source_job_id: str, user_id: str, video_key: str, target_count: int) -> int:
-    video_url = _require_public_url(video_key)
+def _cut_shorts(run_id: str, source_job_id: str, user_id: str, video_key: str, target_count: int) -> None:
+    created = generate_shorts(source_job_id, user_id, video_key, target_count, run_id=run_id)
+    if created == 0:
+        raise PipelineError("No clear standalone moments were found in this video.")
+    job_service.complete_job(run_id, output_s3_key=None, results={"segments_count": created})
+    print(f"[Shorts {source_job_id[:8]}] created {created} clip(s)")
+
+
+def generate_shorts(source_job_id: str, user_id: str, video_key: str, target_count: int,
+                    run_id: Optional[str] = None) -> int:
+    """
+    Gemini watches a light copy of the video (360p, 1 frame a second, a few MB
+    even for a long video; the full-quality dub can be far over what Gemini
+    accepts) and picks the moments; the clips are cut from the full-quality file.
+    """
+    def progress(pct: int, message: str) -> None:
+        if run_id:
+            job_service.update(run_id, JobStatus.ANALYZING if pct < 70 else JobStatus.STITCHING, pct, message)
+
     created = 0
     with _workspace(f"nativity_shorts_{source_job_id[:8]}_") as tmp:
+        progress(10, "Getting the video ready...")
         source = _download(video_key, os.path.join(tmp, "source.mp4"))
         info = ffmpeg_service.probe(source)
         duration = 0.0 if "error" in info else info["duration"]
+        light = os.path.join(tmp, "light.mp4")
+        if not ffmpeg_service.cut_analysis_chunk(source, 0.0, duration or 36000.0, light):
+            raise PipelineError("Could not read the video.")
 
-        suggestion = gemini_service.generate_shorts_suggestions(video_url, target_count, duration)
+        progress(30, "Finding the best moments...")
+        suggestion = gemini_service.generate_shorts_suggestions(light, target_count, duration)
+        os.remove(light)
         if "error" in suggestion:
             raise PipelineError(suggestion["error"])
 
-        for i, clip in enumerate(suggestion["clips"]):
+        clips = suggestion["clips"]
+        for i, clip in enumerate(clips):
+            progress(70 + int(25 * i / max(len(clips), 1)), f"Cutting Short {i + 1} of {len(clips)}...")
             try:
                 start = float(clip.get("start_time_s", 0))
                 end = float(clip.get("end_time_s", 0))

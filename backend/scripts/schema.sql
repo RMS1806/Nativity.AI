@@ -37,7 +37,8 @@ ALTER TABLE videos ADD COLUMN IF NOT EXISTS job_type         TEXT DEFAULT 'local
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS dub_audio_s3_key TEXT;
 
 -- ── Migration 2: shorts support ──────────────────────────────────────────────
--- short_id is reserved (unused for now).
+-- short_id: for a Shorts run (job_type 'shorts'), the job_id of the video the
+-- Shorts are cut from. Unused by other job types.
 ALTER TABLE videos ADD COLUMN IF NOT EXISTS short_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_videos_short_id ON videos (short_id);
 CREATE INDEX IF NOT EXISTS idx_videos_job_type ON videos (job_type);

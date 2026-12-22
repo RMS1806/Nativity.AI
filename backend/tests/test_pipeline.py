@@ -223,3 +223,25 @@ def test_failed_shortening_keeps_the_line(tmp_path, fake_db, fake_storage, tts_t
     tasks.run_localization(job_id, "u1", key, "hindi")
     row = fake_db.videos[job_id]
     assert row["status"] == "complete", row["error_message"]
+
+
+def test_shorts_run_is_a_job_with_progress_and_failure(tmp_path, fake_db, fake_storage, monkeypatch):
+    key = fake_storage.put("outputs/src/v.mp4", make_video(str(tmp_path / "v.mp4"), seconds=20, keyint=25))
+    sent = []
+
+    def suggest(path, n, d):
+        sent.append(ffmpeg_service.probe(path))
+        return {"clips": [{"title": "Best bit", "start_time_s": 2, "end_time_s": 8}]}
+
+    monkeypatch.setattr(tasks.gemini_service, "generate_shorts_suggestions", suggest)
+    fake_db.create_job("run1", "u1", key, "original", "shorts", source_job_id="src")
+    tasks.run_shorts_generation("run1", "src", "u1", key, 3)
+    assert fake_db.videos["run1"]["status"] == "complete"
+    assert sent[0]["height"] == 360                                # Gemini gets the light copy
+    assert len(fake_db.shorts) == 1
+
+    monkeypatch.setattr(tasks.gemini_service, "generate_shorts_suggestions", lambda p, n, d: {"clips": []})
+    fake_db.create_job("run2", "u1", key, "original", "shorts", source_job_id="src")
+    tasks.run_shorts_generation("run2", "src", "u1", key, 3)
+    assert fake_db.videos["run2"]["status"] == "failed"
+    assert "No clear standalone moments" in fake_db.videos["run2"]["error_message"]

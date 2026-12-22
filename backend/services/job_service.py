@@ -52,9 +52,11 @@ class JobService:
 
     # ── Writes ───────────────────────────────────────────────────────────────
 
-    def create_job(self, user_id: str, input_file: str, target_language: str, job_type: str = "localization") -> str:
+    def create_job(self, user_id: str, input_file: str, target_language: str, job_type: str = "localization",
+                   source_job_id: Optional[str] = None) -> str:
         job_id = str(uuid.uuid4())
-        self.db.create_job(job_id, user_id, input_file, target_language, job_type, "Job created, waiting to start...")
+        self.db.create_job(job_id, user_id, input_file, target_language, job_type,
+                           "Job created, waiting to start...", source_job_id=source_job_id)
         return job_id
 
     def update(self, job_id: str, status: Optional[JobStatus] = None, progress: Optional[int] = None,
