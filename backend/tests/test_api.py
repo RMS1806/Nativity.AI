@@ -310,3 +310,21 @@ def test_other_users_runs_are_hidden(client, fake_db):
     fake_db.create_job("r1", "user_b", "outputs/x/v.mp4", "original", "shorts", source_job_id="x")
     assert client.get("/api/shorts/runs").json()["runs"] == []
     assert client.post("/api/shorts/runs/r1/retry").status_code == 404
+
+
+def test_failed_dub_can_be_tried_again_from_the_same_upload(client, fake_db, fake_storage):
+    fake_db.create_job("bad", "user_a", own_key("talk.mp4"), "tamil", "audio_dub")
+    fake_db.rename_job("user_a", "bad", "My talk")
+    assert client.post("/api/video/bad/retry").status_code == 400        # not failed yet
+    fake_db.fail_job("bad", "Processing failed: x", "x")
+    new_id = client.post("/api/video/bad/retry").json()["job_id"]
+    assert "bad" not in fake_db.videos
+    new = fake_db.videos[new_id]
+    assert (new["input_file"], new["target_language"], new["job_type"], new["display_name"]) == \
+        (own_key("talk.mp4"), "tamil", "audio_dub", "My talk")
+    assert client.started[-1] == ("audio", (new_id, "user_a", own_key("talk.mp4"), "tamil"))
+    assert own_key("talk.mp4") not in fake_storage.deleted                 # the upload is kept
+    fake_db.create_job("theirs", "user_b", "uploads/user_b/x/z.mp4", "hindi")
+    fake_db.fail_job("theirs", "x", "x")
+    assert client.post("/api/video/theirs/retry").status_code == 404
+

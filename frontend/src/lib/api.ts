@@ -98,6 +98,12 @@ export async function renameProject(jobId: string, name: string, getToken: Token
     return data;
 }
 
+/** Starts a failed dub again from the same upload. Returns the new job's id. */
+export async function retryProject(jobId: string, getToken: TokenGetter): Promise<{ job_id: string }> {
+    const { data } = await api.post(`/api/video/${jobId}/retry`, {}, { headers: await bearer(getToken) });
+    return data;
+}
+
 /** Starts a WhatsApp-sized copy of a finished dub. Poll the job for whatsapp_url. */
 export async function makeWhatsAppCopy(jobId: string, getToken: TokenGetter): Promise<{ status: 'processing' | 'ready'; whatsapp_url?: string }> {
     const { data } = await api.post(`/api/video/${jobId}/whatsapp`, {}, { headers: await bearer(getToken) });

@@ -10,7 +10,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Button, LinkButton, Panel, Skeleton, StatusBadge } from '@/components/ui';
 import { RenameField } from '@/components/rename';
 import { ComparePlayer, CulturalNotes, DownloadRow, JobProgress, MakeRow, Script, YouTubeDetails } from '@/components/project-parts';
-import { deleteProject, errorMessage, makeWhatsAppCopy, renameProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
+import { deleteProject, errorMessage, makeWhatsAppCopy, renameProject, retryProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
 import { cn, fileName, formatSize, formatWhen } from '@/lib/format';
 import { languageName } from '@/lib/languages';
 import { downloadSrt } from '@/lib/srt-utils';
@@ -34,6 +34,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
     const [cutting, setCutting] = useState(false);
     const [renaming, setRenaming] = useState(false);
     const [waRequesting, setWaRequesting] = useState(false);
+    const [retrying, setRetrying] = useState(false);
 
     const load = useCallback(() => getJob(id, getToken).then(
         (j) => { setJob(j); setLoadError(null); },
@@ -67,6 +68,17 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
             toast.error(errorMessage(err, 'Could not start the WhatsApp copy.'));
         } finally {
             setWaRequesting(false);
+        }
+    };
+
+    const retry = async () => {
+        setRetrying(true);
+        try {
+            const { job_id } = await retryProject(id, getToken);
+            router.replace(`/projects/${job_id}`);
+        } catch (err) {
+            toast.error(errorMessage(err, 'Could not start the dub again.'));
+            setRetrying(false);
         }
     };
 
@@ -177,8 +189,9 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
                 <Panel className="max-w-2xl p-6 sm:p-8">
                     <h2 className="text-[17px] font-semibold">This dub did not finish</h2>
                     <p className="mt-2 text-sm leading-relaxed text-ink-2">{job.error || job.message || 'Something went wrong while processing.'}</p>
+                    <p className="mt-2 text-sm text-ink-3">Your video is still uploaded, so trying again starts straight away.</p>
                     <div className="mt-6 flex gap-2">
-                        <LinkButton href="/new">Start a new dub</LinkButton>
+                        <Button onClick={retry} loading={retrying}>Try again</Button>
                         <LinkButton href="/projects" variant="secondary">Back to projects</LinkButton>
                     </div>
                 </Panel>

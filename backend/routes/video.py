@@ -104,6 +104,29 @@ def get_job_status(job_id: str, user_id: str = Depends(get_current_user_id)):
     return response
 
 
+@router.post("/{job_id}/retry")
+def retry_job(job_id: str, background: BackgroundTasks, user_id: str = Depends(get_current_user_id)):
+    """
+    Start a failed dub again from the same upload: no new upload needed. The
+    new job keeps the project's name; the failed one is removed (its upload
+    stays, it is the new job's input).
+    """
+    row = get_owned_job(job_id, user_id)
+    if row.get("status") != "failed":
+        raise HTTPException(status_code=400, detail="Only a failed dub can be tried again.")
+    job_type = row.get("job_type") or "localization"
+    runners = {"localization": run_localization, "audio_dub": run_audio_localization}
+    if job_type not in runners:
+        raise HTTPException(status_code=400, detail="This job cannot be tried again.")
+    language = row.get("target_language") or "hindi"
+    new_id = job_service.create_job(user_id, row["input_file"], language, job_type)
+    if row.get("display_name"):
+        db_service.rename_job(user_id, new_id, row["display_name"])
+    db_service.delete_job(user_id, job_id)
+    background.add_task(runners[job_type], new_id, user_id, row["input_file"], language)
+    return {"job_id": new_id, "status": "pending"}
+
+
 @router.post("/{job_id}/whatsapp")
 def make_whatsapp_copy(job_id: str, background: BackgroundTasks, user_id: str = Depends(get_current_user_id)):
     """Start a 360p copy under WhatsApp's 16 MB limit. Poll the job for whatsapp_url."""
