@@ -105,9 +105,25 @@ def test_non_retryable_error_fails_fast():
     assert client.models.calls == 1          # a bad request fails on every model: don't try others
 
 
-def test_invalid_json_is_an_error():
-    svc, _ = service("this is not json")
-    assert "invalid JSON" in svc.analyze_video(video_url="http://x/v.mp4")["error"]
+def test_unreadable_json_is_asked_again_then_reported():
+    svc, client = service("this is not json", fallbacks=["backup"])
+    assert "could not be read" in svc.analyze_video(video_url="http://x/v.mp4")["error"]
+    assert client.models.models_used == ["main", "main", "backup", "backup"]     # asked again, then next model
+
+
+def test_unreadable_json_then_a_good_answer_succeeds():
+    svc, client = service("{broken", ANALYSIS)
+    assert svc.analyze_video(video_url="http://x/v.mp4")["segments"][0]["translated_text"] == "नमस्ते"
+    assert client.models.calls == 2
+
+
+def test_trailing_commas_are_repaired():
+    """Regression: a fallback model answered with a stray comma before } and the whole dub failed."""
+    slipped = '{"segments": [{"start_time": 1.0, "translated_text": "a, }b",},], "x": {"y": [1, 2,],},}'
+    svc, client = service(slipped)
+    result = svc.analyze_video(video_url="http://x/v.mp4")
+    assert result["segments"][0]["translated_text"] == "a, }b"     # commas inside text are untouched
+    assert result["x"] == {"y": [1, 2]} and client.models.calls == 1
 
 
 def test_fenced_json_is_accepted():

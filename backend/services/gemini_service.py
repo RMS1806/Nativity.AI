@@ -48,13 +48,39 @@ def _is_missing_model(err: Exception) -> bool:
     return "404" in text or "not found" in text or "not_found" in text
 
 
+def _drop_trailing_commas(raw: str) -> str:
+    """Remove commas right before a closing } or ] (outside strings): the commonest slip in model JSON."""
+    out, in_string, escaped, i = [], False, False, 0
+    while i < len(raw):
+        ch = raw[i]
+        if in_string:
+            escaped = not escaped and ch == "\\"
+            if ch == '"' and not escaped:
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == ",":
+            j = i + 1
+            while j < len(raw) and raw[j] in " \t\r\n":
+                j += 1
+            if j < len(raw) and raw[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _parse_json(text: str) -> dict:
-    """Parse a JSON response, tolerating a ```json fence around it."""
+    """Parse a JSON response, tolerating a ```json fence around it and trailing commas."""
     raw = (text or "").strip()
     if raw.startswith("```"):
         raw = raw.split("\n", 1)[-1]
         raw = raw[: raw.rfind("```")] if raw.rstrip().endswith("```") else raw
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return json.loads(_drop_trailing_commas(raw))
 
 
 class GeminiService:
@@ -86,9 +112,12 @@ class GeminiService:
         (with a short backoff). A quota error, or a model that doesn't exist
         for this key, moves straight on to the next model, since each model has
         its own quota and load. Any other error (bad request) is raised at once.
-        Raises GeminiError when every model fails or the reply is not JSON.
+        An answer that cannot be read as JSON, even after repairing small
+        slips, is asked for again like an overload (smaller fallback models
+        slip more often). Raises GeminiError when every model fails.
         """
         last_err: Optional[Exception] = None
+        unreadable = False
         for model in self.models:
             for attempt in range(ATTEMPTS_PER_MODEL):
                 try:
@@ -110,13 +139,17 @@ class GeminiService:
                 try:
                     result = _parse_json(response.text)
                 except (json.JSONDecodeError, TypeError) as err:
-                    raise GeminiError(f"Gemini returned invalid JSON: {err}") from err
+                    last_err, unreadable = err, True
+                    print(f"[Gemini] {model} attempt {attempt + 1}/{ATTEMPTS_PER_MODEL} gave unreadable JSON: {err}")
+                    continue
                 if model != self.model:
                     print(f"[Gemini] answered by fallback model {model}")
                 return result
 
         if last_err is not None and _is_quota(last_err):
             raise GeminiError("Gemini's free quota is used up for now. Please try again later.")
+        if unreadable:
+            raise GeminiError("Gemini's answer could not be read, even after asking again. Please try again in a few minutes.")
         raise GeminiError("Gemini is overloaded right now. Please try again in a few minutes.")
 
     def _upload_file(self, path: str, mime_type: Optional[str] = None):
