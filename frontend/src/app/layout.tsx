@@ -36,7 +36,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#fbfbfc",
+  themeColor: "#2a1418",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
@@ -44,9 +44,15 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
     <ClerkProvider
       appearance={{
         variables: {
-          colorPrimary: "#111114",
-          colorText: "#111114",
-          colorTextSecondary: "#6b6b76",
+          colorPrimary: "#f0b9a6",
+          colorTextOnPrimaryBackground: "#2a1418",
+          colorBackground: "#341a1f",
+          colorInputBackground: "#2f171b",
+          colorInputText: "#f6ece8",
+          colorText: "#f6ece8",
+          colorTextSecondary: "#c7a9a8",
+          colorNeutral: "#f6ece8",
+          colorDanger: "#ff9f94",
           borderRadius: "8px",
           fontFamily: "var(--font-geist), system-ui, sans-serif",
         },
@@ -60,11 +66,14 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
           {children}
           <Toaster
             position="bottom-right"
+            theme="dark"
             toastOptions={{
               style: {
                 fontFamily: "var(--font-geist), system-ui, sans-serif",
                 borderRadius: "10px",
-                border: "1px solid #e7e7eb",
+                border: "1px solid #4a2830",
+                background: "#341a1f",
+                color: "#f6ece8",
               },
             }}
           />

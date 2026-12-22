@@ -3,21 +3,22 @@
 Premium, familiar creator tool at the craft level of Descript and ElevenLabs (the owner's chosen bar). The video and its script lead; the chrome stays quiet.
 
 ## Colour
-Restrained: neutrals plus one accent. Tokens live in `frontend/src/app/globals.css` (`@theme`).
+Oxblood and blush (chosen by the owner): wine-red grounds, warm light text, one blush accent. Dark scheme (`color-scheme: dark`). Tokens live in `frontend/src/app/globals.css` (`@theme`); no component hardcodes a colour.
 
 | Token | Value | Use |
 |---|---|---|
-| canvas | #fbfbfc | page ground |
-| panel | #ffffff | panels, cards, sidebar |
-| sunken | #f4f4f6 | hover rows, icon tiles, segmented controls |
-| line / line-strong | #e7e7eb / #d4d4da | hairline borders |
-| ink / ink-2 / ink-3 / ink-4 | #111114 / #3f3f48 / #6b6b76 / #9a9aa4 | text; ink-4 only for decoration and timecodes |
-| accent | #ea580c | progress bars, selection borders, the dubbed line, focus ring |
-| accent-strong | #c2410c | accent text on white (AA) |
-| accent-soft / accent-line | #fff1e8 / #fcd3b6 | selected tiles, highlighted idiom |
-| ok / bad (+ soft) | #15803d / #b42318 | Ready and Failed status, errors, destructive buttons |
+| canvas | #2a1418 | page ground |
+| panel | #341a1f | panels, cards, sidebar |
+| sunken / hover / field | #3d2127 / #3a1d23 / #2f171b | icon tiles and tracks / row hover / text and code fields |
+| deep / screen | #1e0d10 / #140a0c | landing close band / behind video |
+| line / line-strong | #4a2830 / #5e353d | hairline borders |
+| ink / ink-2 / ink-3 / ink-4 | #f6ece8 / #e6d2cc / #c7a9a8 / #ab8b8c | text (all at least 4.5:1 on panel) |
+| primary / primary-hover / on-primary | #f0b9a6 / #f6cbbb / #2a1418 | primary buttons, logo |
+| accent / accent-strong / accent-soft / accent-line | #f0b9a6 / #f6d3c6 / #4a2a2c / #7a4a45 | progress, selection, the dubbed line, focus |
+| ok, bad (+ soft) | #8fd9ae, #ff9f94 | Ready and Failed status, errors |
+| danger / on-danger | #e8695e / #2a1418 | destructive buttons |
 
-Primary buttons are solid ink, not accent. The accent is never decoration.
+Clerk's sign-in and the toasts are themed with the same values in `layout.tsx`.
 
 ## Type
 Geist for everything; Geist Mono only for timecodes and durations. Indic scripts fall back to Noto Sans Devanagari, Tamil, Bengali and Telugu (loaded only when used). App scale is fixed rem: page title 26px semibold, section 15–17px semibold, body 14–15px, meta 13px. The landing page goes up to 58px for the h1, with tracking at -0.035em.

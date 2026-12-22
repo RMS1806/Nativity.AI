@@ -15,10 +15,10 @@ const base =
     'active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 select-none';
 
 const variants: Record<Variant, string> = {
-    primary: 'bg-ink text-white hover:bg-[#2a2a30]',
-    secondary: 'bg-panel text-ink border border-line-strong hover:bg-sunken hover:border-[#c4c4cc]',
+    primary: 'bg-primary text-on-primary hover:bg-primary-hover',
+    secondary: 'bg-panel text-ink border border-line-strong hover:bg-sunken hover:border-ink-4',
     ghost: 'text-ink-2 hover:bg-sunken hover:text-ink',
-    danger: 'bg-bad text-white hover:bg-[#9a1d14]',
+    danger: 'bg-danger text-on-danger hover:bg-danger-hover',
 };
 
 const sizes: Record<Size, string> = {
@@ -114,9 +114,9 @@ export function Logo({ className }: { className?: string }) {
     return (
         <span className={cn('inline-flex items-center gap-2 font-semibold tracking-[-0.02em] text-ink', className)}>
             <svg viewBox="0 0 24 24" className="size-6" aria-hidden>
-                <rect width="24" height="24" rx="6" fill="#111114" />
-                <path d="M7 16.5V7.5l10 9v-9" stroke="#fff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
-                <circle cx="17" cy="16.5" r="1.6" fill="#ea580c" />
+                <rect width="24" height="24" rx="6" fill="#f0b9a6" />
+                <path d="M7 16.5V7.5l10 9v-9" stroke="#2a1418" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+                <circle cx="17" cy="16.5" r="1.6" fill="#2a1418" />
             </svg>
             <span className="text-[17px]">Nativity<span className="text-ink-3">.ai</span></span>
         </span>

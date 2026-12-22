@@ -35,7 +35,7 @@ export function JobProgress({ status, progress, message }: { status: JobStatus; 
                     return (
                         <li key={step.label} className="flex gap-3">
                             <span className={cn('mt-0.5 grid size-5 shrink-0 place-items-center rounded-full',
-                                done ? 'bg-ink text-white' : active ? 'bg-accent-soft' : 'bg-sunken')}>
+                                done ? 'bg-primary text-on-primary' : active ? 'bg-accent-soft' : 'bg-sunken')}>
                                 {done ? <Check className="size-3" strokeWidth={3} aria-hidden /> : active ? <Spinner className="size-3 text-accent-strong" /> : null}
                             </span>
                             <div>
@@ -75,7 +75,7 @@ export function ComparePlayer({ dubbedUrl, originalUrl }: { dubbedUrl: string; o
 
     return (
         <div>
-            <div className="overflow-hidden rounded-[var(--radius-panel)] bg-[#0b0b0d]">
+            <div className="overflow-hidden rounded-[var(--radius-panel)] bg-screen">
                 <video ref={ref} key="player" src={showOriginal && originalUrl ? originalUrl : dubbedUrl} controls playsInline
                     preload="metadata" className="aspect-video w-full" />
             </div>
@@ -84,7 +84,7 @@ export function ComparePlayer({ dubbedUrl, originalUrl }: { dubbedUrl: string; o
                     {[false, true].map((original) => (
                         <button key={String(original)} type="button" onClick={() => switchTo(original)} aria-pressed={showOriginal === original}
                             className={cn('h-8 rounded-md px-3.5 text-[13px] transition-colors duration-150',
-                                showOriginal === original ? 'bg-panel font-medium text-ink shadow-[0_1px_2px_rgb(17_17_20/0.08)]' : 'text-ink-3 hover:text-ink')}>
+                                showOriginal === original ? 'bg-panel font-medium text-ink shadow-[0_1px_3px_rgb(0_0_0/0.35)]' : 'text-ink-3 hover:text-ink')}>
                             {original ? 'Original' : 'Dubbed'}
                         </button>
                     ))}
@@ -108,7 +108,7 @@ export function DownloadRow({ title, detail, href, onClick }: { title: string; d
             </span>
         </>
     );
-    const cls = 'group flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-[#fafafb]';
+    const cls = 'group flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-hover';
     if (href) return <a href={href} target="_blank" rel="noopener" download className={cls} aria-label={`Download ${title}`}>{content}</a>;
     return <button type="button" onClick={onClick} className={cls} aria-label={`Download ${title}`}>{content}</button>;
 }
@@ -218,7 +218,7 @@ export function YouTubeDetails({ metadata, loading, error, onGenerate }: {
                         <dt className="text-xs font-medium text-ink-3">{f.label}</dt>
                         <CopyButton text={f.value} label={f.label} />
                     </div>
-                    <dd className="whitespace-pre-line rounded-[10px] border border-line bg-[#fdfdfe] p-3.5 text-[15px] leading-relaxed">{f.value}</dd>
+                    <dd className="whitespace-pre-line rounded-[10px] border border-line bg-field p-3.5 text-[15px] leading-relaxed">{f.value}</dd>
                 </div>
             ))}
             <div className="flex justify-end"><Button variant="secondary" size="sm" onClick={onGenerate} loading={loading}>Write again</Button></div>

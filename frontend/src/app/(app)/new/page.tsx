@@ -81,7 +81,7 @@ function NewDub() {
                                 onClick={() => setLanguage(lang.code)}
                                 className={cn(
                                     'relative flex h-[76px] flex-col items-start justify-between rounded-[10px] border px-3 py-2.5 text-left transition-colors duration-150',
-                                    selected ? 'border-accent bg-accent-soft' : 'border-line bg-panel hover:border-line-strong hover:bg-[#fdfdfe]',
+                                    selected ? 'border-accent bg-accent-soft' : 'border-line bg-panel hover:border-line-strong hover:bg-hover',
                                 )}
                             >
                                 <span className={cn('text-lg leading-none', selected ? 'text-accent-strong' : 'text-ink')}>{lang.native}</span>

@@ -85,7 +85,7 @@ function ClipCard({ clip, onDelete }: { clip: ShortClip; onDelete: (c: ShortClip
 
     return (
         <li className="flex flex-col overflow-hidden rounded-[var(--radius-panel)] border border-line bg-panel">
-            <div className="bg-[#0b0b0d]">
+            <div className="bg-screen">
                 {clip.clip_url && <video src={clip.clip_url} controls playsInline preload="metadata" className="aspect-video w-full" />}
             </div>
             <div className="flex flex-1 flex-col p-4">
@@ -281,7 +281,7 @@ function Shorts() {
                 <Panel className="overflow-hidden">
                     <ul className="divide-y divide-line">
                         {sources.map((s) => (
-                            <li key={s.source_job_id} className="relative flex items-center gap-4 px-5 py-3.5 transition-colors duration-150 hover:bg-[#fafafb]">
+                            <li key={s.source_job_id} className="relative flex items-center gap-4 px-5 py-3.5 transition-colors duration-150 hover:bg-hover">
                                 <span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-sunken">
                                     <Scissors className="size-[18px] text-ink-2" strokeWidth={1.75} aria-hidden />
                                 </span>

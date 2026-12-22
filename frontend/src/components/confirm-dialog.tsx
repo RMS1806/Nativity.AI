@@ -22,7 +22,7 @@ export function ConfirmDialog({ open, title, body, confirmLabel, busy, onConfirm
             ref={ref}
             onClose={onClose}
             onClick={(e) => { if (e.target === ref.current) onClose(); }}
-            className="m-auto w-[min(420px,calc(100vw-32px))] rounded-[14px] border border-line bg-panel p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-[rgb(17_17_20/0.35)]"
+            className="m-auto w-[min(420px,calc(100vw-32px))] rounded-[14px] border border-line bg-panel p-0 text-ink shadow-[var(--shadow-overlay)] backdrop:bg-[rgb(12_4_6/0.65)]"
         >
             <div className="p-6">
                 <h2 className="text-[17px] font-semibold">{title}</h2>

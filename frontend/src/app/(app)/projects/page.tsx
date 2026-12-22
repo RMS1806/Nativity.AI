@@ -18,7 +18,7 @@ function ProjectRow({ project, onDelete }: { project: Project; onDelete: (p: Pro
     const audio = project.job_type === 'audio_dub';
     const Icon = audio ? AudioLines : Clapperboard;
     return (
-        <li className="group relative flex items-center gap-4 px-4 py-3.5 transition-colors duration-150 hover:bg-[#fafafb] sm:px-5">
+        <li className="group relative flex items-center gap-4 px-4 py-3.5 transition-colors duration-150 hover:bg-hover sm:px-5">
             <span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-sunken">
                 <Icon className="size-[18px] text-ink-2" strokeWidth={1.75} aria-hidden />
             </span>

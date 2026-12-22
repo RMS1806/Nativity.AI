@@ -14,7 +14,7 @@ const SCRIPT = [
 ];
 
 const LANES = [
-    { label: 'Original', blocks: [[6, 26], [36, 56], [68, 84]], tone: 'bg-[#d9d9df]' },
+    { label: 'Original', blocks: [[6, 26], [36, 56], [68, 84]], tone: 'bg-ink-4/70' },
     { label: 'Hindi', blocks: [[6, 27], [36, 57], [68, 82]], tone: 'bg-accent' },
 ];
 
@@ -27,7 +27,7 @@ function ProductFrame() {
                     <span className="truncate text-[13px] font-medium">kitchen-vlog-ep12.mp4</span>
                     <span className="hidden rounded-full bg-ok-soft px-2 py-0.5 text-[11px] font-medium text-ok sm:inline">Ready</span>
                 </div>
-                <span className="inline-flex h-7 items-center gap-1.5 rounded-md bg-ink px-2.5 text-[12px] font-medium text-white">
+                <span className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[12px] font-medium text-on-primary">
                     <Download className="size-3" /> Hindi video
                 </span>
             </div>
@@ -53,12 +53,12 @@ function ProductFrame() {
                 ))}
             </ol>
 
-            <div className="border-t border-line bg-[#fafafb] px-5 py-5">
+            <div className="border-t border-line bg-sunken/60 px-5 py-5">
                 <div className="relative space-y-2">
                     {LANES.map((lane) => (
                         <div key={lane.label} className="flex items-center gap-3">
                             <span className="w-14 shrink-0 text-[12px] text-ink-3">{lane.label}</span>
-                            <div className="relative h-7 flex-1 rounded-md bg-panel ring-1 ring-line">
+                            <div className="relative h-7 flex-1 rounded-md bg-field ring-1 ring-line">
                                 {lane.blocks.map(([from, to]) => (
                                     <span key={from} className={`absolute inset-y-1 rounded-[3px] ${lane.tone}`} style={{ left: `${from}%`, width: `${to - from}%` }} />
                                 ))}
@@ -236,13 +236,13 @@ export default function Home() {
                 </section>
 
                 {/* Close */}
-                <section className="border-t border-line bg-ink text-white">
+                <section className="border-t border-line bg-deep">
                     <div className="mx-auto flex max-w-[1200px] flex-col items-start gap-8 px-5 py-24 sm:px-8 lg:flex-row lg:items-end lg:justify-between">
                         <div>
                             <h2 className="text-[32px] font-semibold leading-tight tracking-[-0.03em] sm:text-[44px]">Dub your next video into Hindi</h2>
-                            <p className="mt-3 text-[17px] text-white/65">Or Tamil, Bengali, Telugu and Marathi. Most videos are ready in 1 to 5 minutes.</p>
+                            <p className="mt-3 text-[17px] text-ink-3">Or Tamil, Bengali, Telugu and Marathi. Most videos are ready in 1 to 5 minutes.</p>
                         </div>
-                        <div className="[&_button]:bg-white [&_button]:text-ink [&_a]:bg-white [&_a]:text-ink [&_button:hover]:bg-white/90 [&_a:hover]:bg-white/90">
+                        <div>
                             <StartButton />
                         </div>
                     </div>

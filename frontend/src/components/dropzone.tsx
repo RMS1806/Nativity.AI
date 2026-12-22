@@ -38,7 +38,7 @@ export function Dropzone({ file, onFile, disabled, progress }: {
         const uploading = progress != null;
         return (
             <div className="flex items-center gap-4 rounded-[var(--radius-panel)] border border-line bg-panel p-3">
-                <div className="relative aspect-video w-36 shrink-0 overflow-hidden rounded-lg bg-[#0b0b0d]">
+                <div className="relative aspect-video w-36 shrink-0 overflow-hidden rounded-lg bg-screen">
                     {preview && (
                         <video
                             src={preview}
@@ -83,7 +83,7 @@ export function Dropzone({ file, onFile, disabled, progress }: {
                 onDrop={(e) => { e.preventDefault(); setDragging(false); if (!disabled) pick(e.dataTransfer.files[0]); }}
                 className={cn(
                     'flex cursor-pointer flex-col items-center justify-center rounded-[var(--radius-panel)] border border-dashed px-6 py-12 text-center transition-colors duration-150',
-                    dragging ? 'border-accent bg-accent-soft' : 'border-line-strong bg-panel hover:border-ink-4 hover:bg-[#fdfdfe]',
+                    dragging ? 'border-accent bg-accent-soft' : 'border-line-strong bg-panel hover:border-ink-4 hover:bg-hover',
                     disabled && 'pointer-events-none opacity-60',
                 )}
             >
