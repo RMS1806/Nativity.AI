@@ -274,11 +274,17 @@ Respond ONLY with a JSON object: {{"lines": [{{"id": <same id>, "text": "<shorte
             data = self._generate_json([prompt])
         except GeminiError as err:
             return {"error": str(err)}
-        wanted = {l["id"] for l in lines}
+        # Accept ids as numbers or strings, and {"lines": [...]} or a bare list.
+        wanted = {str(l["id"]): l["id"] for l in lines}
+        items = data.get("lines") or data.get("segments") or [] if isinstance(data, dict) else data
         out = {}
-        for item in (data.get("lines", []) if isinstance(data, dict) else []):
-            if isinstance(item, dict) and item.get("id") in wanted and str(item.get("text") or "").strip():
-                out[item["id"]] = str(item["text"]).strip()
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("id", "")).strip()
+            text = str(item.get("text") or item.get("translated_text") or "").strip()
+            if key in wanted and text:
+                out[wanted[key]] = text
         return out
 
     def generate_metadata(self, translated_text: str, target_language: str) -> dict:
@@ -413,18 +419,7 @@ Analyze this media comprehensively and provide a JSON response with the followin
       "speaker": "<speaker id from the speakers list, e.g. S1>",
       "speaker_gender": "<male|female>",
       "original_text": "<exact words as spoken, in the spoken language and its usual script>",
-      "translated_text": "<{lang} translation>",
-      "cultural_adaptation": {{
-        "has_idiom": <boolean>,
-        "original_idiom": "<if applicable>",
-        "adapted_meaning": "<culturally appropriate version>",
-        "adaptation_note": "<explanation of cultural change>"
-      }},
-      "on_screen_text": {{
-        "detected": <boolean>,
-        "original": "<text on screen, as written>",
-        "translated": "<translated text>"
-      }}
+      "translated_text": "<{lang} translation>"
     }}
   ],
   "cultural_analysis": [
@@ -459,9 +454,9 @@ CRITICAL INSTRUCTIONS:
 1. TRANSCREATE, don't just translate - adapt idioms, metaphors, and cultural references for {lang} speakers
 2. Example: "Piece of cake" should become "बाएं हाथ का खेल" (left hand's game) in Hindi, NOT "Cake ka tukda"
 2b. LANGUAGE STYLE (very important): write the way a popular creator who speaks {lang} talks on camera to a general audience: friendly, clear, everyday words. Use {style}. Prefer the common word over the formal, literary or textbook one. Keep the English words people use every day in {lang} (phone, video, channel, subscribe, online, office, problem...) instead of inventing rare native words for them, and write them in the {lang} script so the voice pronounces them naturally. No slang, no crude words, no street dialect, no romanized text. Only if the original speaker is clearly formal (a lecture, the news) may the {lang} be formal too.
-3. Identify ALL text visible on screen (slides, signs, captions)
 4. Note any culturally sensitive imagery or gestures
 5. Preserve technical terms when translation would lose meaning
+5b. COMPLETE TRANSCRIPT (most important): include EVERY line of speech from the very start to the very end of this media, in order. Never summarize, skip or merge. One segment per sentence or short phrase, normally 2 to 8 seconds; split anything longer than 10 seconds. A talking video has a new segment every few seconds all the way through.
 6. Timestamps must be accurate to a tenth of a second. Give start_time and end_time as decimal seconds from the start of this media (83.40, not "01:23"). start_time is the moment the speaker starts the line, end_time the moment they finish. The dub is placed at these exact times, so do not round to whole seconds.
 6b. SPEAKERS: give each distinct person an id (S1, S2, ...) and keep it for every line they say. Set speaker_gender from how the voice sounds, so the dub uses a matching voice.
 7. IMPORTANT: Populate the "cultural_analysis" array with EVERY cultural adaptation made, explaining the reasoning

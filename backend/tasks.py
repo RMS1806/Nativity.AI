@@ -29,8 +29,11 @@ from services.job_service import job_service, loads_json
 from services.s3_service import s3_service
 from services.tts_service import MAX_RATE_PERCENT, TTSService, resolve_gender
 
-CHUNK_THRESHOLD_S = 240.0     # longer videos are analyzed in chunks...
-CHUNK_TARGET_S = 240.0        # ...of about this length, cut at silences
+CHUNK_THRESHOLD_S = 150.0     # longer videos are analyzed in chunks...
+CHUNK_TARGET_S = 120.0        # ...of about this length, cut at silences: Gemini skips more in long answers
+ANALYSIS_ATTEMPTS = 3         # an incomplete answer is asked for again, up to this many tries in all
+MIN_COVERAGE = 0.4            # lines must cover at least this share of the media...
+MIN_REACH = 0.75              # ...and reach at least this far into it
 WHATSAPP_LIMIT_MB = 15
 SHORTEN_ABOVE = 1.15
 SOURCE_CONFIDENCE_MIN = 0.6   # below this, ask the creator which language the video is in          # a line needing more than this speed-up is rewritten shorter first
@@ -92,10 +95,21 @@ def _download(file_key: str, local_path: str) -> str:
     a fragmented MP4 (screen recorders, browser recordings, some editors)
     spreads its index through the whole file, so reading it over HTTP means
     hundreds of small requests, minutes even to read its duration.
+
+    A fragmented upload is also rewritten as a normal MP4 (same streams, no
+    re-encode) and stored back under its key, so browsers can play the
+    original straight away too.
     """
     dl = s3_service.download_file(file_key, local_path)
     if "error" in dl:
         raise PipelineError(f"Download failed: {dl['error']}")
+    if ffmpeg_service.is_fragmented_mp4(local_path):
+        fixed = local_path + ".faststart.mp4"
+        if ffmpeg_service.remux_faststart(local_path, fixed):
+            os.replace(fixed, local_path)
+            up = s3_service.upload_file(local_path, file_key)
+            print(f"[Storage] fragmented upload rewritten as a normal MP4: {file_key}"
+                  + (f" (could not store it back: {up['error']})" if "error" in up else ""))
     return local_path
 
 
@@ -162,6 +176,8 @@ def _fit_clips(job_id: str, tts: TTSService, clips: list, segments: list, langua
               "seconds_max": planned[c.index].fit_s} for c in too_long],
             language,
         )
+        print(f"[Job {job_id[:8]}] asked Gemini to shorten {len(too_long)} lines, got "
+              f"{0 if 'error' in shorter else len(shorter)} back")
         if "error" in shorter:
             print(f"[Job {job_id[:8]}] could not shorten lines, keeping them: {shorter['error']}")
         elif shorter:
@@ -207,6 +223,46 @@ def build_vtt(segments: list) -> str:
 
 # ── Gemini analysis strategies ───────────────────────────────────────────────
 
+def _coverage(result: dict, duration: float) -> tuple:
+    """(share of the media covered by lines, how far the last line reaches, lines starting past the end)."""
+    times = [(parse_timestamp(s.get("start_time", 0)), parse_timestamp(s.get("end_time", 0)))
+             for s in result.get("segments") or []]
+    covered = sum(max(0.0, min(end, duration) - max(start, 0.0)) for start, end in times)
+    reach = max((min(end, duration) for _, end in times), default=0.0)
+    late = sum(1 for start, _ in times if start >= duration + 1.0)
+    return covered / duration, reach / duration, late
+
+
+def _complete_analysis(ask: Callable[[], dict], duration: float, label: str) -> dict:
+    """
+    Gemini sometimes answers with only the first few lines, or lumps minutes
+    into a handful, or times lines past the end. Check each answer, ask again
+    when it looks incomplete (up to ANALYSIS_ATTEMPTS tries), and keep the
+    most complete one. Lines that start after the end are dropped. A video
+    with little speech just ends up with its best answer.
+    """
+    best, best_score = None, float("-inf")
+    for attempt in range(ANALYSIS_ATTEMPTS):
+        result = ask()
+        if "error" in result:
+            if best is not None:
+                break
+            return result
+        coverage, reach, late = _coverage(result, duration) if duration > 0 else (1.0, 1.0, 0)
+        score = coverage - 0.1 * late
+        if score > best_score:
+            best, best_score = result, score
+        if coverage >= MIN_COVERAGE and reach >= MIN_REACH and late == 0:
+            break
+        print(f"[Analysis] {label}: incomplete answer ({len(result.get('segments') or [])} lines cover "
+              f"{coverage:.0%}, reach {reach:.0%}, {late} past the end)"
+              + (", asking again" if attempt < ANALYSIS_ATTEMPTS - 1 else ", keeping the best answer"))
+    if duration > 0:
+        best["segments"] = [s for s in best.get("segments") or []
+                            if parse_timestamp(s.get("start_time", 0)) < duration + 0.5]
+    return best
+
+
 def analyze_in_chunks(video_path: str, language: str, temp_dir: str, video_url: Optional[str] = None,
                       source_language: Optional[str] = None) -> dict:
     """
@@ -220,11 +276,12 @@ def analyze_in_chunks(video_path: str, language: str, temp_dir: str, video_url: 
     chunks = ffmpeg_service.find_silence_cut_points(audio, target_s=CHUNK_TARGET_S)
     os.remove(audio)
     if len(chunks) <= 1:
+        total = chunks[0][1] if chunks else 0.0
         if video_url:
-            return gemini_service.analyze_video(video_url=video_url, target_language=language,
-                                                source_language=source_language)
-        return gemini_service.analyze_video(video_path=video_path, target_language=language,
-                                            source_language=source_language)
+            return _complete_analysis(lambda: gemini_service.analyze_video(
+                video_url=video_url, target_language=language, source_language=source_language), total, "video")
+        return _complete_analysis(lambda: gemini_service.analyze_video(
+            video_path=video_path, target_language=language, source_language=source_language), total, "video")
 
     merged: Optional[dict] = None
     segments, cultural = [], []
@@ -235,9 +292,11 @@ def analyze_in_chunks(video_path: str, language: str, temp_dir: str, video_url: 
             raise PipelineError(f"Could not cut part {i + 1} of the video.")
         # After the first part, every part is told the language the first one heard.
         hint = source_language or (merged or {}).get("source_language")
-        result = gemini_service.analyze_video(video_path=path, target_language=language,
-                                              continuation_context=context,
-                                              source_language=hint if hint and hint != "unknown" else None)
+        hint = hint if hint and hint != "unknown" else None
+        result = _complete_analysis(
+            lambda: gemini_service.analyze_video(video_path=path, target_language=language,
+                                                 continuation_context=context, source_language=hint),
+            end - start, f"part {i + 1}/{len(chunks)}")
         os.remove(path)
         if "error" in result:
             raise PipelineError(f"Gemini analysis failed on part {i + 1}/{len(chunks)}: {result['error']}")
@@ -275,16 +334,19 @@ def analyze_video_source(job_id: str, video_url: str, language: str,
         return gemini_service.analyze_video(video_path=local_path, target_language=language,
                                             source_language=source_language)
 
-    # Gemini's URL fetcher reliably handles only H.264; other codecs go
-    # through the Files API, which transcodes on Google's side.
-    if codec and codec != "h264":
-        return from_disk()
-    result = gemini_service.analyze_video(video_url=video_url, target_language=language,
-                                          source_language=source_language)
-    if "error" in result and ("400" in result["error"] or "invalid_argument" in result["error"].lower()):
-        print(f"[Job {job_id[:8]}] URL fetch rejected, falling back to upload: {result['error']}")
-        return from_disk()
-    return result
+    def ask() -> dict:
+        # Gemini's URL fetcher reliably handles only H.264; other codecs go
+        # through the Files API, which transcodes on Google's side.
+        if codec and codec != "h264":
+            return from_disk()
+        result = gemini_service.analyze_video(video_url=video_url, target_language=language,
+                                              source_language=source_language)
+        if "error" in result and ("400" in result["error"] or "invalid_argument" in result["error"].lower()):
+            print(f"[Job {job_id[:8]}] URL fetch rejected, falling back to upload: {result['error']}")
+            return from_disk()
+        return result
+
+    return _complete_analysis(ask, duration, "video")
 
 
 # ── Pipelines ────────────────────────────────────────────────────────────────
@@ -442,8 +504,11 @@ def _localize_audio(job_id: str, file_key: str, language: str, review: bool = Fa
             raise PipelineError("Could not read the video's audio track.")
 
         job_service.update(job_id, progress=25, message="Gemini is analyzing the audio...")
-        analysis = _check_analysis(gemini_service.analyze_audio(analysis_audio, target_language=language,
-                                                                source_language=source_language))
+        audio_length = ffmpeg_service.duration(analysis_audio)
+        analysis = _check_analysis(_complete_analysis(
+            lambda: gemini_service.analyze_audio(analysis_audio, target_language=language,
+                                                 source_language=source_language),
+            audio_length, "audio"))
         if _check_source(job_id, analysis, language, review, source_language):
             _pause_for_review(job_id, analysis)
             return

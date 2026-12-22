@@ -6,6 +6,7 @@ The bucket has a public URL (R2_PUBLIC_URL) so Gemini and FFmpeg can read
 videos without downloading them through the API server.
 """
 
+import mimetypes
 import os
 import re
 import uuid
@@ -108,8 +109,9 @@ class S3Service:
     def upload_file(self, local_path: str, key: str) -> dict:
         if not self.is_configured():
             return {"error": "R2 storage not configured"}
+        content_type = mimetypes.guess_type(key)[0] or "application/octet-stream"
         try:
-            self.client.upload_file(local_path, self.bucket_name, key)
+            self.client.upload_file(local_path, self.bucket_name, key, ExtraArgs={"ContentType": content_type})
             return {"success": True, "key": key}
         except (ClientError, BotoCoreError) as err:
             return {"error": str(err)}

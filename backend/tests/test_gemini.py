@@ -203,3 +203,16 @@ def test_every_language_asks_for_everyday_speech():
         prompt = build_analysis_prompt(code)
         assert "LANGUAGE STYLE" in prompt and LANGUAGES[code]["style"].rstrip(".") in prompt, code
     assert "आवश्यक" in build_analysis_prompt("hindi")      # concrete examples for Hindi
+
+
+def test_shorten_lines_accepts_string_ids_and_a_bare_list():
+    svc, _ = service([{"id": "3", "text": "छोटा"}, {"id": "4", "translated_text": "और"}])
+    out = svc.shorten_lines([{"id": 3, "text": "a", "seconds_now": 3, "seconds_max": 2},
+                             {"id": 4, "text": "b", "seconds_now": 3, "seconds_max": 2}], "hindi")
+    assert out == {3: "छोटा", 4: "और"}
+
+
+def test_prompt_asks_for_every_line_and_no_unused_fields():
+    prompt = build_analysis_prompt("hindi")
+    assert "COMPLETE TRANSCRIPT" in prompt and "cultural_adaptation" not in prompt and "on_screen_text" not in prompt
+

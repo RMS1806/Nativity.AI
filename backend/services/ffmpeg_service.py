@@ -160,6 +160,40 @@ class FFmpegService:
             "fps": fps,
         }
 
+    @staticmethod
+    def is_fragmented_mp4(path: str) -> bool:
+        """
+        True for a fragmented MP4 (moof boxes, or mvex in moov): screen and
+        browser recordings write these. They play only after a long scan over
+        HTTP, so uploads are rewritten as normal MP4s (remux_faststart).
+        """
+        try:
+            with open(path, "rb") as f:
+                for _ in range(64):                      # top-level boxes, in order
+                    header = f.read(8)
+                    if len(header) < 8:
+                        return False
+                    size, kind = int.from_bytes(header[:4], "big"), header[4:8]
+                    if size == 1:
+                        size = int.from_bytes(f.read(8), "big") - 8
+                    elif size == 0:
+                        return False
+                    body = size - 8
+                    if kind == b"moof":
+                        return True
+                    if kind == b"moov":
+                        return b"mvex" in f.read(min(body, 4 * 1024 * 1024))
+                    f.seek(body, 1)
+        except OSError:
+            pass
+        return False
+
+    def remux_faststart(self, path: str, output_path: str) -> bool:
+        """Same streams, normal MP4 layout with the index first. No re-encode."""
+        r = _run(["ffmpeg", "-y", "-i", path, "-map", "0:v?", "-map", "0:a?", "-c", "copy",
+                  "-movflags", "+faststart", output_path])
+        return r.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 0
+
     def duration(self, path: str) -> float:
         info = self.probe(path)
         return 0.0 if "error" in info else info["duration"]

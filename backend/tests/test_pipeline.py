@@ -123,6 +123,7 @@ def test_long_video_is_analyzed_in_chunks_with_absolute_times(tmp_path, fake_db,
     key = fake_storage.put("uploads/u1/abc/long.mp4", video)
     monkeypatch.setattr(tasks, "CHUNK_THRESHOLD_S", 100.0)
     monkeypatch.setattr(tasks, "CHUNK_TARGET_S", 120.0)
+    monkeypatch.setattr(tasks, "ANALYSIS_ATTEMPTS", 1)      # this test is about merging parts
     seen_context = []
 
     def per_chunk(**kw):
@@ -300,4 +301,43 @@ def test_video_already_in_the_target_language_fails_clearly(uploaded, fake_db, t
     tasks.run_localization(job_id, "u1", uploaded, "hindi")
     row = fake_db.videos[job_id]
     assert row["status"] == "failed" and "already in Hindi" in row["error_message"]
+
+
+def test_incomplete_answers_are_asked_again_and_the_best_kept(monkeypatch):
+    """Regression: Gemini answered a 4-minute part with 3 lines in the first 13 s and the dub missed the rest."""
+    def lines(*spans):
+        return {"segments": [{"start_time": a, "end_time": b, "translated_text": "x"} for a, b in spans]}
+    answers = [lines((0, 5), (5, 13)),                                  # stops after 13 s
+               lines(*[(i * 10, i * 10 + 8) for i in range(12)])]       # covers the whole part
+    calls = []
+    result = tasks._complete_analysis(lambda: calls.append(1) or answers[len(calls) - 1], 120.0, "part 1/3")
+    assert len(calls) == 2 and len(result["segments"]) == 12
+
+    # Lines timed past the end are asked again, and dropped from the answer that is kept.
+    late = lines(*[(i * 10, i * 10 + 8) for i in range(12)], (140, 150))
+    calls.clear()
+    result = tasks._complete_analysis(lambda: calls.append(1) or late, 120.0, "part 3/3")
+    assert len(calls) == tasks.ANALYSIS_ATTEMPTS and all(s["start_time"] < 120 for s in result["segments"])
+
+    # An error on a later try keeps the best answer so far; on the first try it is returned.
+    seq = [lines((0, 5)), {"error": "overloaded"}]
+    calls.clear()
+    assert tasks._complete_analysis(lambda: calls.append(1) or seq[len(calls) - 1], 60.0, "x")["segments"]
+    assert "error" in tasks._complete_analysis(lambda: {"error": "down"}, 60.0, "x")
+
+
+def test_fragmented_upload_is_stored_back_as_a_normal_mp4(tmp_path, fake_db, fake_storage, tts_tones, monkeypatch):
+    from conftest import ffmpeg
+    plain = make_video(str(tmp_path / "plain.mp4"), seconds=6)
+    fragmented = str(tmp_path / "frag.mp4")
+    ffmpeg("-i", plain, "-c", "copy", "-movflags", "frag_keyframe+empty_moov", fragmented)
+    assert ffmpeg_service.is_fragmented_mp4(fragmented) and not ffmpeg_service.is_fragmented_mp4(plain)
+    key = fake_storage.put("uploads/u1/abc/rec.mp4", fragmented)
+    monkeypatch.setattr(tasks.gemini_service, "analyze_video", lambda **kw: analysis())
+    job_id = start(fake_db, key)
+    tasks.run_localization(job_id, "u1", key, "hindi")
+    assert fake_db.videos[job_id]["status"] == "complete"
+    stored = fake_storage.objects[key]
+    assert not ffmpeg_service.is_fragmented_mp4(stored)
+    assert ffmpeg_service.probe(stored)["duration"] == pytest.approx(6.0, abs=0.2)
 
