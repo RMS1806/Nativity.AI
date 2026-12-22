@@ -40,6 +40,8 @@ export interface CulturalReport {
 export interface JobResults {
     output_url?: string | null;
     whatsapp_url?: string | null;
+    /** A WhatsApp copy being made on request, or the last attempt failed. */
+    whatsapp_status?: 'processing' | 'failed' | null;
     dub_audio_url?: string | null;
     subtitle_url?: string | null;
     file_size_mb?: number | null;

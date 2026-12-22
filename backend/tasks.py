@@ -5,6 +5,7 @@ run in the API process, one at a time (Render's free tier has 512 MB RAM).
   run_localization      upload -> Gemini -> TTS -> FFmpeg dubbed video -> R2
   run_audio_localization upload -> Gemini (audio) -> TTS -> dubbed audio track -> R2
   run_shorts_generation  finished video -> Gemini clip picks -> cut clips -> R2
+  run_whatsapp_copy      finished video -> 360p copy under 16 MB -> R2 (on request)
 """
 
 import asyncio
@@ -33,6 +34,10 @@ STALE_TEMP_DIR_S = 2 * 3600
 
 # One pipeline at a time: concurrent FFmpeg encodes would OOM the instance.
 _pipeline_lock = threading.Semaphore(1)
+
+# WhatsApp copies being made or that failed, by job id. In memory: the API
+# runs as one process, and after a restart the creator can just ask again.
+_whatsapp_state: dict = {}
 
 
 class PipelineError(Exception):
@@ -75,6 +80,19 @@ def _run_job(job_id: str, body: Callable[[], None]) -> None:
             job_service.fail_job(job_id, str(err))
         finally:
             _pipeline_lock.release()
+
+
+def _download(file_key: str, local_path: str) -> str:
+    """
+    The upload on local disk. Every step reads this copy, not the R2 URL:
+    a fragmented MP4 (screen recorders, browser recordings, some editors)
+    spreads its index through the whole file, so reading it over HTTP means
+    hundreds of small requests, minutes even to read its duration.
+    """
+    dl = s3_service.download_file(file_key, local_path)
+    if "error" in dl:
+        raise PipelineError(f"Download failed: {dl['error']}")
+    return local_path
 
 
 def _require_public_url(file_key: str) -> str:
@@ -130,26 +148,28 @@ def build_vtt(segments: list) -> str:
 
 # ── Gemini analysis strategies ───────────────────────────────────────────────
 
-def analyze_in_chunks(video_url: str, language: str, temp_dir: str) -> dict:
+def analyze_in_chunks(video_path: str, language: str, temp_dir: str, video_url: Optional[str] = None) -> dict:
     """
     Long videos: split at silences into ~4 min chunks, analyze each chunk
     (with the previous chunk's last lines as context), then shift timestamps
-    back to the full video's timeline and merge.
+    back to the full video's timeline and merge. video_path is the local copy.
     """
     audio = os.path.join(temp_dir, "vad.m4a")
-    if not ffmpeg_service.extract_audio(video_url, audio, for_analysis=True):
+    if not ffmpeg_service.extract_audio(video_path, audio, for_analysis=True):
         raise PipelineError("Could not read the video's audio track.")
     chunks = ffmpeg_service.find_silence_cut_points(audio, target_s=CHUNK_TARGET_S)
     os.remove(audio)
     if len(chunks) <= 1:
-        return gemini_service.analyze_video(video_url=video_url, target_language=language)
+        if video_url:
+            return gemini_service.analyze_video(video_url=video_url, target_language=language)
+        return gemini_service.analyze_video(video_path=video_path, target_language=language)
 
     merged: Optional[dict] = None
     segments, cultural = [], []
     context = None
     for i, (start, end) in enumerate(chunks):
         path = os.path.join(temp_dir, f"chunk_{i:03d}.mp4")
-        if not ffmpeg_service.cut_analysis_chunk(video_url, start, end - start, path):
+        if not ffmpeg_service.cut_analysis_chunk(video_path, start, end - start, path):
             raise PipelineError(f"Could not cut part {i + 1} of the video.")
         result = gemini_service.analyze_video(video_path=path, target_language=language,
                                               continuation_context=context)
@@ -173,23 +193,19 @@ def analyze_in_chunks(video_url: str, language: str, temp_dir: str) -> dict:
     return merged
 
 
-def analyze_video_source(job_id: str, file_key: str, video_url: str, language: str,
+def analyze_video_source(job_id: str, video_url: str, language: str,
                          local_path: str, temp_dir: str) -> dict:
-    """Pick the cheapest analysis route that works for this video."""
-    info = ffmpeg_service.probe(video_url)
+    """Pick the cheapest analysis route that works for this video (already downloaded to local_path)."""
+    info = ffmpeg_service.probe(local_path)
     if "error" in info:
         raise PipelineError(f"Could not read the uploaded video: {info['error']}")
     duration, codec = info["duration"], info["video_codec"]
     print(f"[Job {job_id[:8]}] duration={duration:.1f}s codec={codec}")
 
     if duration > CHUNK_THRESHOLD_S:
-        return analyze_in_chunks(video_url, language, temp_dir)
+        return analyze_in_chunks(local_path, language, temp_dir, video_url=video_url)
 
     def from_disk() -> dict:
-        if not os.path.exists(local_path):
-            dl = s3_service.download_file(file_key, local_path)
-            if "error" in dl:
-                raise PipelineError(f"Download failed: {dl['error']}")
         return gemini_service.analyze_video(video_path=local_path, target_language=language)
 
     # Gemini's URL fetcher reliably handles only H.264; other codecs go
@@ -215,18 +231,15 @@ def _localize(job_id: str, file_key: str, language: str) -> None:
         local_video = os.path.join(tmp, "input.mp4")
         output_video = os.path.join(tmp, "localized.mp4")
 
-        job_service.update(job_id, JobStatus.ANALYZING, 15, "Gemini is analyzing your video...")
-        analysis = _check_analysis(analyze_video_source(job_id, file_key, video_url, language, local_video, tmp))
+        job_service.update(job_id, JobStatus.ANALYZING, 10, "Getting your video ready...")
+        _download(file_key, local_video)
+        job_service.update(job_id, progress=15, message="Gemini is analyzing your video...")
+        analysis = _check_analysis(analyze_video_source(job_id, video_url, language, local_video, tmp))
         segments = analysis["segments"]
         job_service.update(job_id, progress=45, message=f"Analysis complete! Found {len(segments)} segments")
 
         clips = _synthesize(job_id, analysis, language, tmp)
 
-        if not os.path.exists(local_video):
-            job_service.update(job_id, message="Downloading video for mixing...")
-            dl = s3_service.download_file(file_key, local_video)
-            if "error" in dl:
-                raise PipelineError(f"Download failed: {dl['error']}")
 
         job_service.update(job_id, JobStatus.STITCHING, 75, "Mixing the dubbed audio into your video...")
         stitched = ffmpeg_service.stitch_video(local_video, clips, output_video)
@@ -246,16 +259,6 @@ def _localize(job_id: str, file_key: str, language: str) -> None:
             if "error" in s3_service.upload_file(dub_path, dub_key):
                 dub_key = None
 
-        whatsapp_key = None
-        if stitched.file_size_mb > WHATSAPP_LIMIT_MB:
-            job_service.update(job_id, message="Creating WhatsApp-sized version...")
-            wa_path = os.path.join(tmp, "whatsapp.mp4")
-            wa = ffmpeg_service.create_whatsapp_version(output_video, wa_path)
-            if wa.success:
-                whatsapp_key = f"{prefix}/whatsapp_{language}.mp4"
-                if "error" in s3_service.upload_file(wa_path, whatsapp_key):
-                    whatsapp_key = None
-
         output_key = f"{prefix}/localized_{language}.mp4"
         up = s3_service.upload_file(output_video, output_key)
         if "error" in up:
@@ -271,7 +274,6 @@ def _localize(job_id: str, file_key: str, language: str) -> None:
         job_service.complete_job(
             job_id,
             output_s3_key=output_key,
-            whatsapp_s3_key=whatsapp_key,
             subtitle_s3_key=subtitle_key,
             dub_audio_s3_key=dub_key,
             file_size_mb=stitched.file_size_mb,
@@ -291,17 +293,18 @@ def run_audio_localization(job_id: str, user_id: str, file_key: str, target_lang
 
 
 def _localize_audio(job_id: str, file_key: str, language: str) -> None:
-    video_url = _require_public_url(file_key)
     with _workspace(f"nativity_audio_{job_id[:8]}_") as tmp:
         analysis_audio = os.path.join(tmp, "analysis.m4a")
         original_audio = os.path.join(tmp, "original.m4a")
         output_path = os.path.join(tmp, "dubbed.aac")
 
         job_service.update(job_id, JobStatus.ANALYZING, 10, "Extracting audio track...")
-        if not ffmpeg_service.extract_audio(video_url, analysis_audio, for_analysis=True):
+        source = _download(file_key, os.path.join(tmp, "input.mp4"))
+        if not ffmpeg_service.extract_audio(source, analysis_audio, for_analysis=True):
             raise PipelineError("Could not read the video's audio track.")
-        if not ffmpeg_service.extract_audio(video_url, original_audio):
+        if not ffmpeg_service.extract_audio(source, original_audio):
             raise PipelineError("Could not extract the original audio.")
+        os.remove(source)
 
         job_service.update(job_id, progress=25, message="Gemini is analyzing the audio...")
         analysis = _check_analysis(gemini_service.analyze_audio(analysis_audio, target_language=language))
@@ -350,15 +353,16 @@ def run_shorts_generation(source_job_id: str, user_id: str, video_key: str, targ
 
 def generate_shorts(source_job_id: str, user_id: str, video_key: str, target_count: int) -> int:
     video_url = _require_public_url(video_key)
-    info = ffmpeg_service.probe(video_url)
-    duration = 0.0 if "error" in info else info["duration"]
-
-    suggestion = gemini_service.generate_shorts_suggestions(video_url, target_count, duration)
-    if "error" in suggestion:
-        raise PipelineError(suggestion["error"])
-
     created = 0
     with _workspace(f"nativity_shorts_{source_job_id[:8]}_") as tmp:
+        source = _download(video_key, os.path.join(tmp, "source.mp4"))
+        info = ffmpeg_service.probe(source)
+        duration = 0.0 if "error" in info else info["duration"]
+
+        suggestion = gemini_service.generate_shorts_suggestions(video_url, target_count, duration)
+        if "error" in suggestion:
+            raise PipelineError(suggestion["error"])
+
         for i, clip in enumerate(suggestion["clips"]):
             try:
                 start = float(clip.get("start_time_s", 0))
@@ -372,7 +376,7 @@ def generate_shorts(source_job_id: str, user_id: str, video_key: str, target_cou
 
             short_id = str(uuid.uuid4())
             path = os.path.join(tmp, f"short_{i:03d}.mp4")
-            if not ffmpeg_service.extract_clip(video_url, start, end, path):
+            if not ffmpeg_service.extract_clip(source, start, end, path):
                 continue
             key = f"shorts/{source_job_id}/{short_id}.mp4"
             if "error" in s3_service.upload_file(path, key):
@@ -382,3 +386,47 @@ def generate_shorts(source_job_id: str, user_id: str, video_key: str, target_cou
                                     start, end, key, clip.get("description") or "")
             created += 1
     return created
+
+
+# ── WhatsApp copy, made only when the creator asks ───────────────────────────
+# Re-encoding a whole video is the most expensive thing the server does, so it
+# is not part of every dub.
+
+def needs_whatsapp_copy(file_size_mb) -> bool:
+    return file_size_mb is not None and float(file_size_mb) > WHATSAPP_LIMIT_MB
+
+
+def whatsapp_status(job_id: str) -> Optional[str]:
+    """'processing', 'failed' or None (not asked for, or finished)."""
+    return _whatsapp_state.get(job_id)
+
+
+def claim_whatsapp_copy(job_id: str) -> bool:
+    """Mark a copy as being made. False if one is already on its way."""
+    if _whatsapp_state.get(job_id) == "processing":
+        return False
+    _whatsapp_state[job_id] = "processing"
+    return True
+
+
+def run_whatsapp_copy(job_id: str, output_key: str, language: str) -> None:
+    try:
+        with _pipeline_lock, _workspace(f"nativity_wa_{job_id[:8]}_") as tmp:
+            source = os.path.join(tmp, "localized.mp4")
+            dl = s3_service.download_file(output_key, source)
+            if "error" in dl:
+                raise PipelineError(f"Download failed: {dl['error']}")
+            path = os.path.join(tmp, "whatsapp.mp4")
+            made = ffmpeg_service.create_whatsapp_version(source, path)
+            if not made.success:
+                raise PipelineError(f"Encoding failed: {made.error}")
+            key = f"outputs/{job_id}/whatsapp_{language}.mp4"
+            up = s3_service.upload_file(path, key)
+            if "error" in up:
+                raise PipelineError(f"Upload failed: {up['error']}")
+            db_service.set_whatsapp_key(job_id, key)
+        _whatsapp_state.pop(job_id, None)
+        print(f"[Job {job_id[:8]}] WhatsApp copy ready")
+    except Exception as err:
+        print(f"[Job {job_id[:8]}] WhatsApp copy failed: {err}")
+        _whatsapp_state[job_id] = "failed"

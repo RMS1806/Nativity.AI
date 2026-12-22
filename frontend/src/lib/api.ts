@@ -98,6 +98,12 @@ export async function renameProject(jobId: string, name: string, getToken: Token
     return data;
 }
 
+/** Starts a WhatsApp-sized copy of a finished dub. Poll the job for whatsapp_url. */
+export async function makeWhatsAppCopy(jobId: string, getToken: TokenGetter): Promise<{ status: 'processing' | 'ready'; whatsapp_url?: string }> {
+    const { data } = await api.post(`/api/video/${jobId}/whatsapp`, {}, { headers: await bearer(getToken) });
+    return data;
+}
+
 export async function deleteProject(jobId: string, getToken: TokenGetter): Promise<void> {
     await api.delete(`/api/video/${jobId}`, { headers: await bearer(getToken) });
 }

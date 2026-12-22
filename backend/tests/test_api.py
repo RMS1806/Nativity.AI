@@ -234,3 +234,46 @@ def test_rename_shorts_source_video(client, fake_db):
     source_id = r.json()["source_job_id"]
     assert client.patch(f"/api/video/{source_id}", json={"name": "Full cooking episode"}).status_code == 200
     assert client.get(f"/api/video/job/{source_id}").json()["title"] == "Full cooking episode"
+
+
+def test_whatsapp_copy_on_request(client, fake_db, monkeypatch):
+    import tasks
+    runs = []
+    monkeypatch.setattr(tasks, "_whatsapp_state", {})
+    monkeypatch.setattr(tasks, "run_whatsapp_copy", lambda *a: runs.append(a))
+    fake_db.create_job("big", "user_a", own_key(), "hindi")
+    fake_db.complete_job("big", output_s3_key="outputs/big/v.mp4", results={}, file_size_mb=120.0)
+
+    assert client.post("/api/video/big/whatsapp").json() == {"status": "processing"}
+    assert runs == [("big", "outputs/big/v.mp4", "hindi")]
+    # A second click while it is being made starts nothing new.
+    client.post("/api/video/big/whatsapp")
+    assert len(runs) == 1
+    assert client.get("/api/video/job/big").json()["results"]["whatsapp_status"] == "processing"
+
+    fake_db.set_whatsapp_key("big", "outputs/big/w.mp4")
+    tasks._whatsapp_state.clear()
+    body = client.post("/api/video/big/whatsapp").json()
+    assert body["status"] == "ready" and body["whatsapp_url"].endswith("outputs/big/w.mp4")
+
+
+def test_whatsapp_copy_refused_when_not_needed(client, fake_db):
+    fake_db.create_job("small", "user_a", own_key(), "hindi")
+    fake_db.complete_job("small", output_s3_key="outputs/small/v.mp4", results={}, file_size_mb=4.0)
+    assert client.post("/api/video/small/whatsapp").status_code == 400
+    fake_db.create_job("running", "user_a", own_key(), "hindi")
+    assert client.post("/api/video/running/whatsapp").status_code == 400
+    fake_db.create_job("theirs", "user_b", "uploads/user_b/x/z.mp4", "hindi")
+    assert client.post("/api/video/theirs/whatsapp").status_code == 404
+
+
+def test_run_whatsapp_copy_end_to_end(fake_db, fake_storage, tmp_path):
+    import tasks
+    from tests.conftest import make_video
+    fake_db.create_job("j", "user_a", own_key(), "hindi")
+    fake_storage.put("outputs/j/v.mp4", make_video(str(tmp_path / "v.mp4"), seconds=6))
+    tasks.claim_whatsapp_copy("j")
+    tasks.run_whatsapp_copy("j", "outputs/j/v.mp4", "hindi")
+    assert tasks.whatsapp_status("j") is None
+    assert fake_db.videos["j"]["whatsapp_url"] == "outputs/j/whatsapp_hindi.mp4"
+    assert "outputs/j/whatsapp_hindi.mp4" in fake_storage.objects

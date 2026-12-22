@@ -13,6 +13,7 @@ from services.db_service import db_service
 from services.gemini_service import gemini_service
 from services.job_service import job_service
 from services.s3_service import s3_service, safe_filename
+import tasks
 from tasks import run_audio_localization, run_localization
 
 router = APIRouter(prefix="/api/video", tags=["Video Localization"])
@@ -70,7 +71,7 @@ def _start(request: LocalizationRequest, user_id: str, background: BackgroundTas
 @router.post("/localize")
 def start_localization(request: LocalizationRequest, background: BackgroundTasks,
                        user_id: str = Depends(get_current_user_id)):
-    """Full pipeline: dubbed video, WhatsApp copy, dub audio track and subtitles."""
+    """Full pipeline: dubbed video, dub audio track and subtitles."""
     return _start(request, user_id, background, "localization", run_localization)
 
 
@@ -98,7 +99,24 @@ def get_job_status(job_id: str, user_id: str = Depends(get_current_user_id)):
     row = get_owned_job(job_id, user_id)
     response = job_service.job_response(row)
     response["title"] = project_title(row, display_names(user_id, [row.get("input_file")]))
+    if "results" in response:
+        response["results"]["whatsapp_status"] = tasks.whatsapp_status(job_id)
     return response
+
+
+@router.post("/{job_id}/whatsapp")
+def make_whatsapp_copy(job_id: str, background: BackgroundTasks, user_id: str = Depends(get_current_user_id)):
+    """Start a 360p copy under WhatsApp's 16 MB limit. Poll the job for whatsapp_url."""
+    row = get_owned_job(job_id, user_id)
+    if row.get("status") != "complete" or row.get("job_type") == "audio_dub" or not row.get("output_s3_key"):
+        raise HTTPException(status_code=400, detail="Only a finished video dub can have a WhatsApp copy.")
+    if row.get("whatsapp_url"):
+        return {"status": "ready", "whatsapp_url": s3_service.download_url(row["whatsapp_url"])}
+    if not tasks.needs_whatsapp_copy(row.get("file_size_mb")):
+        raise HTTPException(status_code=400, detail="This video is already small enough to send on WhatsApp.")
+    if tasks.claim_whatsapp_copy(job_id):
+        background.add_task(tasks.run_whatsapp_copy, job_id, row["output_s3_key"], row.get("target_language") or "dub")
+    return {"status": "processing"}
 
 
 @router.get("/job/{job_id}/analysis")

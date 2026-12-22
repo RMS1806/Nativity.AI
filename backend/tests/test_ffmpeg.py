@@ -39,6 +39,18 @@ def test_duck_filter_covers_each_line_and_overflow():
     assert FFmpegService.duck_filter([], 0.15) == "[0:a]anull[bg]"
 
 
+def test_duck_filter_stays_parseable_for_long_videos():
+    """Regression: one expression with 150 windows fails on FFmpeg 7.1 (Render's image)."""
+    from services.ffmpeg_service import PlannedSegment
+    plan = [PlannedSegment("x", i * 4.0, 3.5, 3.0, 1.0) for i in range(150)]
+    graph = FFmpegService.duck_filter(plan, 0.15)
+    assert graph.count("volume=") == 4                      # 150 windows, 40 per filter
+    assert all(part.count("between(") <= 40 for part in graph.split("volume=")[1:])
+    # Overlapping windows merge into one.
+    overlap = [PlannedSegment("x", 1.0, 2.0, 2.0, 1.0), PlannedSegment("x", 3.1, 2.0, 2.0, 1.0)]
+    assert FFmpegService.duck_filter(overlap, 0.15).count("between(") == 1
+
+
 @needs_ffmpeg
 def test_plan_segments_tempo_and_overflow(tmp_path):
     fits = make_tone(str(tmp_path / "fits.mp3"), 1.0)
@@ -96,7 +108,8 @@ def test_stitch_video_keeps_duration_and_mixes_dub(tmp_path):
     assert result.success, result.error
     info = ff.probe(out)
     assert info["duration"] == pytest.approx(8.0, abs=0.15)
-    assert info["height"] == 480 and info["video_codec"] == "h264" and info["audio_codec"] == "aac"
+    # H.264 is copied untouched: same resolution, no re-encode.
+    assert info["height"] == 360 and info["video_codec"] == "h264" and info["audio_codec"] == "aac"
     # dub (loud) during speech, ducked background elsewhere is quieter
     assert mean_volume(out, 3.2, 1.0) > mean_volume(out, 0.5, 1.5) + 3
 
@@ -160,6 +173,40 @@ def test_analysis_chunk_cut_is_frame_exact(tmp_path):
     r = subprocess.run(["ffprobe", "-v", "error", "-ignore_editlist", "1", "-show_entries", "format=duration",
                         "-of", "csv=p=0", chunk], capture_output=True, text=True)
     assert float(r.stdout.strip()) == pytest.approx(10.0, abs=0.15)
+
+
+@needs_ffmpeg
+def test_stitch_video_reencodes_codecs_browsers_cannot_play(tmp_path):
+    from tests.conftest import ffmpeg
+    video = str(tmp_path / "in.mp4")
+    ffmpeg("-f", "lavfi", "-i", "testsrc=duration=6:size=1280x720:rate=25",
+           "-f", "lavfi", "-i", "sine=frequency=110:duration=6", "-c:v", "mpeg4", "-c:a", "aac", "-shortest", video)
+    clip = make_tone(str(tmp_path / "a.mp3"), 1.0)
+    out = str(tmp_path / "out.mp4")
+    result = ff.stitch_video(video, [{"file_path": clip, "start_time": "00:01", "end_time": "00:03"}], out)
+    assert result.success, result.error
+    info = ff.probe(out)
+    assert info["video_codec"] == "h264" and info["height"] == 480
+
+
+@needs_ffmpeg
+def test_analysis_chunk_is_one_frame_a_second(tmp_path):
+    import subprocess
+    video = make_video(str(tmp_path / "in.mp4"), seconds=12, keyint=25)   # a keyframe every second
+    chunk = str(tmp_path / "chunk.mp4")
+    assert ff.cut_analysis_chunk(video, 2.0, 8.0, chunk)
+    r = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+                        "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", chunk],
+                       capture_output=True, text=True)
+    assert int(r.stdout.strip()) <= 9   # 8 s at 1 fps, not 200 frames at 25 fps
+
+
+@needs_ffmpeg
+def test_analysis_chunk_without_a_keyframe_still_has_video(tmp_path):
+    video = make_video(str(tmp_path / "in.mp4"), seconds=12, keyint=250)  # one keyframe, at 0 s
+    chunk = str(tmp_path / "chunk.mp4")
+    assert ff.cut_analysis_chunk(video, 2.0, 8.0, chunk)
+    assert ff.probe(chunk)["video_codec"] == "h264"
 
 
 @needs_ffmpeg

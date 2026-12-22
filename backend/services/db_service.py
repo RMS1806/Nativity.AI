@@ -136,6 +136,9 @@ class DBService:
         )
         return [dict(r) for r in rows or []]
 
+    def set_whatsapp_key(self, job_id: str, key: str) -> None:
+        self._execute("UPDATE videos SET whatsapp_url = %s WHERE job_id = %s", (key, job_id))
+
     def rename_job(self, user_id: str, job_id: str, display_name: Optional[str]) -> bool:
         """Set (or clear, with None) the name shown for a job. Only the display name changes."""
         _, rowcount = self._execute(

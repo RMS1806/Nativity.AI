@@ -9,8 +9,8 @@ import { toast } from 'sonner';
 import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Button, LinkButton, Panel, Skeleton, StatusBadge } from '@/components/ui';
 import { RenameField } from '@/components/rename';
-import { ComparePlayer, CulturalNotes, DownloadRow, JobProgress, Script, YouTubeDetails } from '@/components/project-parts';
-import { deleteProject, errorMessage, renameProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
+import { ComparePlayer, CulturalNotes, DownloadRow, JobProgress, MakeRow, Script, YouTubeDetails } from '@/components/project-parts';
+import { deleteProject, errorMessage, makeWhatsAppCopy, renameProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
 import { cn, fileName, formatSize, formatWhen } from '@/lib/format';
 import { languageName } from '@/lib/languages';
 import { downloadSrt } from '@/lib/srt-utils';
@@ -33,6 +33,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
     const [deleting, setDeleting] = useState(false);
     const [cutting, setCutting] = useState(false);
     const [renaming, setRenaming] = useState(false);
+    const [waRequesting, setWaRequesting] = useState(false);
 
     const load = useCallback(() => getJob(id, getToken).then(
         (j) => { setJob(j); setLoadError(null); },
@@ -47,6 +48,27 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
         const timer = setInterval(load, 3000);
         return () => clearInterval(timer);
     }, [running, load]);
+
+    // WhatsApp copies are made on request; poll until the file is ready.
+    const waStatus = job?.results?.whatsapp_status;
+    const waMaking = !job?.results?.whatsapp_url && waStatus === 'processing';
+    useEffect(() => {
+        if (!waMaking) return;
+        const timer = setInterval(load, 4000);
+        return () => clearInterval(timer);
+    }, [waMaking, load]);
+
+    const makeWhatsApp = async () => {
+        setWaRequesting(true);
+        try {
+            await makeWhatsAppCopy(id, getToken);
+            await load();
+        } catch (err) {
+            toast.error(errorMessage(err, 'Could not start the WhatsApp copy.'));
+        } finally {
+            setWaRequesting(false);
+        }
+    };
 
     const writeMetadata = async () => {
         setMetaLoading(true);
@@ -186,8 +208,17 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
                                 {results.dub_audio_url && (
                                     <DownloadRow title="YouTube audio track" detail="AAC · add in YouTube Studio" href={results.dub_audio_url} />
                                 )}
-                                {results.whatsapp_url && (
-                                    <DownloadRow title="WhatsApp copy" detail="MP4 · under 15 MB" href={results.whatsapp_url} />
+                                {results.whatsapp_url ? (
+                                    <DownloadRow title="WhatsApp copy" detail="MP4 · under 16 MB" href={results.whatsapp_url} />
+                                ) : !audioOnly && (results.file_size_mb ?? 0) > 15 && (
+                                    <MakeRow
+                                        title="WhatsApp copy"
+                                        busy={waMaking || waRequesting}
+                                        onClick={makeWhatsApp}
+                                        detail={waMaking || waRequesting
+                                            ? 'Making it, this takes a few minutes'
+                                            : waStatus === 'failed' ? 'That did not work. Try again.' : 'MP4 under 16 MB, made when you ask'}
+                                    />
                                 )}
                                 {segments.length > 0 && (
                                     <DownloadRow title="Subtitles" detail="SRT · for YouTube and editors" onClick={() => downloadSrt(segments, `${base}-${job.target_language}`)} />

@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { Check, Copy, Download } from 'lucide-react';
+import { Check, Copy, Download, Plus } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button, Panel, Spinner } from '@/components/ui';
 import { cn } from '@/lib/format';
@@ -111,6 +111,27 @@ export function DownloadRow({ title, detail, href, onClick }: { title: string; d
     const cls = 'group flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-hover';
     if (href) return <a href={href} target="_blank" rel="noopener" download className={cls} aria-label={`Download ${title}`}>{content}</a>;
     return <button type="button" onClick={onClick} className={cls} aria-label={`Download ${title}`}>{content}</button>;
+}
+
+/** A row that makes a file on request: a plus to start, a spinner while it is being made. */
+export function MakeRow({ title, detail, busy, onClick }: { title: string; detail: string; busy: boolean; onClick: () => void }) {
+    return (
+        <button
+            type="button"
+            onClick={onClick}
+            disabled={busy}
+            className="group flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 enabled:hover:bg-hover disabled:cursor-default"
+            aria-label={busy ? `${title}: being made` : `Make ${title}`}
+        >
+            <span className="min-w-0">
+                <span className="block text-sm font-medium">{title}</span>
+                <span className="block text-[13px] text-ink-3" aria-live="polite">{detail}</span>
+            </span>
+            <span className="grid size-8 shrink-0 place-items-center rounded-[var(--radius-control)] border border-line text-ink-2 transition-colors group-enabled:group-hover:border-line-strong group-enabled:group-hover:bg-sunken group-enabled:group-hover:text-ink">
+                {busy ? <Spinner /> : <Plus className="size-4" aria-hidden />}
+            </span>
+        </button>
+    );
 }
 
 /* ── Script ───────────────────────────────────────────────────────────── */

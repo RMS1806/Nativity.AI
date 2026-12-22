@@ -12,7 +12,13 @@ How a dub is built
    are WAV so no AAC padding creeps into the timing.
 3. stitch_video() / mix_audio_dub(): duck the original audio during speech
    (full volume in the gaps, so music and effects survive) and mix the dub
-   track on top.
+   track on top. The video stream itself is copied, not re-encoded, when the
+   browser can play it as is, which keeps the creator's quality and is most
+   of the CPU saved on a small server.
+
+Every FFmpeg run that decodes video caps its threads (DECODE_THREADS):
+decoder memory grows with the thread count, and FFmpeg would otherwise use
+one thread per CPU the host reports, which on a container can be dozens.
 """
 
 import json
@@ -29,7 +35,11 @@ MIX_BATCH_SIZE = 20        # TTS clips per FFmpeg pass
 DUCK_PRE_S = 0.1           # start ducking slightly before speech
 DUCK_POST_S = 0.25         # and release slightly after
 TRACK_SAMPLE_RATE = 24000  # edge-tts outputs 24 kHz mono
-PROCESS_TIMEOUT_S = 900
+PROCESS_TIMEOUT_S = 3600   # a stuck process is killed; a slow 0.1-CPU server needs the room
+DUCK_WINDOWS_PER_FILTER = 40  # see duck_filter()
+DECODE_THREADS = "2"       # see the module docstring
+ANALYSIS_FPS = 1           # Gemini samples video at 1 frame a second
+COPYABLE_VIDEO_CODECS = {"h264"}  # plays in every browser and on WhatsApp/YouTube as is
 
 
 def parse_timestamp(value) -> float:
@@ -169,16 +179,25 @@ class FFmpegService:
 
     def cut_analysis_chunk(self, source: str, start_s: float, duration_s: float, output_path: str) -> bool:
         """
-        Frame-exact low-resolution chunk for Gemini analysis. Low resolution
-        keeps it small and fast; Gemini only needs to read speech and text.
+        Frame-exact low-resolution chunk for Gemini analysis. Gemini reads
+        speech and on-screen text and samples video at 1 frame a second, so
+        the chunk is 360p at ANALYSIS_FPS: encoding 30 frames a second would
+        be thirty times the work for frames Gemini never looks at. Only
+        keyframes are decoded (one every second or two in a normal upload),
+        which cuts decoding, the bulk of the work, to about a quarter; the
+        audio and every timestamp stay exact. A file whose keyframes are too
+        sparse to give this chunk any picture is cut again with full decoding.
         """
-        r = _run(["ffmpeg", "-y", "-ss", f"{start_s:.3f}", "-i", source, "-t", f"{duration_s:.3f}",
-                  "-vf", "scale=-2:360", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30",
-                  "-threads", "1", "-c:a", "aac", "-b:a", "64k", output_path], timeout=600)
-        if r.returncode != 0 or not os.path.exists(output_path):
-            print(f"[FFmpeg] cut_analysis_chunk failed: {r.stderr[-400:]}")
-            return False
-        return True
+        for skip in (["-skip_frame", "nokey"], []):
+            r = _run(["ffmpeg", "-y", "-threads", DECODE_THREADS, *skip,
+                      "-ss", f"{start_s:.3f}", "-i", source,
+                      "-t", f"{duration_s:.3f}", "-vf", f"fps={ANALYSIS_FPS},scale=-2:360",
+                      "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-threads", "1",
+                      "-c:a", "aac", "-b:a", "64k", output_path])
+            if r.returncode == 0 and os.path.exists(output_path) and self.probe(output_path).get("video_codec"):
+                return True
+        print(f"[FFmpeg] cut_analysis_chunk failed: {r.stderr[-400:]}")
+        return False
 
     def find_silence_cut_points(self, audio_path: str, target_s: float = 240.0, min_silence_s: float = 0.5) -> list:
         """
@@ -275,14 +294,34 @@ class FFmpegService:
     @staticmethod
     def duck_filter(planned: List[PlannedSegment], background_volume: float,
                     in_label: str = "0:a", out_label: str = "bg") -> str:
-        """Volume filter that lowers the original audio only while dubbed speech plays."""
+        """
+        Volume filters that lower the original audio only while dubbed speech plays.
+
+        Overlapping windows are merged first, then split across chained volume
+        filters of at most DUCK_WINDOWS_PER_FILTER windows each: FFmpeg's
+        expression parser rejects a sum of more than about 90 terms
+        ("Cannot allocate memory" on FFmpeg 7.1), which a 10-minute video
+        easily reaches. The windows are disjoint, so at any moment at most
+        one filter ducks and the result equals one big expression.
+        """
         if not planned:
             return f"[{in_label}]anull[{out_label}]"
-        windows = "+".join(
-            f"between(t,{max(0.0, p.start_s - DUCK_PRE_S):.3f},{p.start_s + max(p.slot_s, p.placed_s) + DUCK_POST_S:.3f})"
+        windows = sorted(
+            (max(0.0, p.start_s - DUCK_PRE_S), p.start_s + max(p.slot_s, p.placed_s) + DUCK_POST_S)
             for p in planned
         )
-        return f"[{in_label}]volume='if(gt({windows},0),{background_volume},1)':eval=frame[{out_label}]"
+        merged = [list(windows[0])]
+        for start, end in windows[1:]:
+            if start <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], end)
+            else:
+                merged.append([start, end])
+        filters = []
+        for i in range(0, len(merged), DUCK_WINDOWS_PER_FILTER):
+            terms = "+".join(f"between(t,{start:.3f},{end:.3f})"
+                             for start, end in merged[i:i + DUCK_WINDOWS_PER_FILTER])
+            filters.append(f"volume='if(gt({terms},0),{background_volume},1)':eval=frame")
+        return f"[{in_label}]{','.join(filters)}[{out_label}]"
 
     def stitch_video(
         self,
@@ -293,7 +332,9 @@ class FFmpegService:
     ) -> ProcessingResult:
         """
         Replace speech in a video with the dub: original audio ducked under the
-        dub track, video re-encoded to 480p H.264 for mobile.
+        dub track. An H.264 video stream is copied untouched (full quality,
+        almost no CPU); any other codec is re-encoded to 480p H.264 so the
+        result plays everywhere.
         """
         if not self.ffmpeg_available:
             return ProcessingResult(False, None, error="FFmpeg not installed")
@@ -316,10 +357,14 @@ class FFmpegService:
                          f"[bg][1:a]amix=inputs=2:duration=first:normalize=0[aout]")
             else:
                 graph = f"[1:a]apad[aout]"
-            cmd += ["-filter_complex", graph, "-map", "0:v", "-map", "[aout]",
-                    "-t", f"{duration:.3f}",
-                    "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-threads", "1",
-                    "-vf", "scale=-2:480", "-movflags", "+faststart",
+            if info.get("video_codec") in COPYABLE_VIDEO_CODECS:
+                video_args = ["-c:v", "copy"]
+            else:
+                video_args = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-threads", "1",
+                              "-vf", "scale=-2:480"]
+                cmd[1:1] = ["-threads", DECODE_THREADS]
+            cmd += ["-filter_complex", graph, "-map", "0:v:0", "-map", "[aout]",
+                    "-t", f"{duration:.3f}", *video_args, "-movflags", "+faststart",
                     "-c:a", "aac", "-b:a", "128k", output_path]
             r = _run(cmd)
             if r.returncode != 0:
@@ -373,8 +418,8 @@ class FFmpegService:
             return ProcessingResult(False, None, error="FFmpeg not installed")
         duration = self.duration(input_path) or 60.0
         audio_kbps = 64
-        video_kbps = max(int(target_size_mb * 8192 / duration) - audio_kbps, 150)
-        r = _run(["ffmpeg", "-y", "-i", input_path, "-vf", "scale=-2:360",
+        video_kbps = max(int(target_size_mb * 8192 / duration) - audio_kbps, 80)  # the floor only bites past ~11 min
+        r = _run(["ffmpeg", "-y", "-threads", DECODE_THREADS, "-i", input_path, "-vf", "scale=-2:360",
                   "-c:v", "libx264", "-preset", "veryfast", "-threads", "1",
                   "-b:v", f"{video_kbps}k", "-maxrate", f"{video_kbps}k", "-bufsize", f"{video_kbps * 2}k",
                   "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-movflags", "+faststart", output_path])

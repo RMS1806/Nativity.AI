@@ -161,6 +161,9 @@ class FakeDB:
                 if r["user_id"] == user_id and (r["job_type"] or "localization") in ("localization", "audio_dub")]
         return copy.deepcopy(sorted(rows, key=lambda r: r["created_at"], reverse=True)[:limit])
 
+    def set_whatsapp_key(self, job_id, key):
+        self.videos[job_id]["whatsapp_url"] = key
+
     def rename_job(self, user_id, job_id, display_name):
         row = self.videos.get(job_id)
         if not row or row["user_id"] != user_id:

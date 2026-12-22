@@ -130,7 +130,7 @@ def test_long_video_is_analyzed_in_chunks_with_absolute_times(tmp_path, fake_db,
                           "translated_text": "पंक्ति"}])
 
     monkeypatch.setattr(tasks.gemini_service, "analyze_video", per_chunk)
-    result = tasks.analyze_in_chunks(fake_storage.public_url(key), "hindi", str(tmp_path))
+    result = tasks.analyze_in_chunks(video, "hindi", str(tmp_path))
     starts = [s["start_time"] for s in result["segments"]]
     # 300s in ~120s chunks -> parts start at 0, 120, 240; each line is shifted by its part's offset
     assert starts == ["00:10.00", "02:10.00", "04:10.00"]
@@ -156,3 +156,18 @@ def test_build_vtt_skips_empty_lines():
                            {"start_time": "61:00", "end_time": "61:02.5", "translated_text": "b"}])
     assert vtt.split("\n")[:5] == ["WEBVTT", "", "1", "00:00:01.000 --> 00:00:02.000", "a"]
     assert "01:01:00.000 --> 01:01:02.500" in vtt
+
+
+def test_fragmented_mp4_upload_is_dubbed(tmp_path, fake_db, fake_storage, tts_tones, monkeypatch):
+    """Regression: a fragmented MP4 (screen recorders, browser recordings) timed out being read over HTTP."""
+    from conftest import ffmpeg
+    plain = make_video(str(tmp_path / "plain.mp4"), seconds=8)
+    fragmented = str(tmp_path / "fragmented.mp4")
+    ffmpeg("-i", plain, "-c", "copy", "-movflags", "frag_keyframe+empty_moov", fragmented)
+    key = fake_storage.put("uploads/u1/abc/recording.mp4", fragmented)
+    monkeypatch.setattr(tasks.gemini_service, "analyze_video", lambda **kw: analysis())
+    job_id = start(fake_db, key)
+    tasks.run_localization(job_id, "u1", key, "hindi")
+    row = fake_db.videos[job_id]
+    assert row["status"] == "complete", row["error_message"]
+    assert ffmpeg_service.probe(fake_storage.objects[row["output_s3_key"]])["duration"] == pytest.approx(8.0, abs=0.3)
