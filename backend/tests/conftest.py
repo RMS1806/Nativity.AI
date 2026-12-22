@@ -194,6 +194,13 @@ class FakeDB:
     def user_owns_short_key(self, s3_key, user_id):
         return any(s["s3_key"] == s3_key and s["user_id"] == user_id for s in self.shorts.values())
 
+    def rename_short(self, short_id, user_id, title):
+        short = self.shorts.get(short_id)
+        if not short or short["user_id"] != user_id:
+            return False
+        short["title"] = title
+        return True
+
     def delete_short(self, short_id, user_id):
         short = self.shorts.get(short_id)
         if not short or short["user_id"] != user_id:

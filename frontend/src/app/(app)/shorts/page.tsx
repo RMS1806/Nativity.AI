@@ -8,9 +8,10 @@ import { ArrowLeft, ChevronRight, Download, Languages, Scissors, Trash2 } from '
 import { toast } from 'sonner';
 import { Dropzone } from '@/components/dropzone';
 import { ConfirmDialog } from '@/components/confirm-dialog';
+import { RenameField } from '@/components/rename';
 import { Button, LinkButton, PageHeader, Panel, Skeleton, Spinner } from '@/components/ui';
 import {
-    deleteShort, errorMessage, getJob, getShorts, getShortsSources, startLocalization, startShortsFromUpload, uploadVideo,
+    deleteShort, errorMessage, getJob, getShorts, renameProject, renameShort, getShortsSources, startLocalization, startShortsFromUpload, uploadVideo,
 } from '@/lib/api';
 import { cn, fileName, formatClock, formatWhen } from '@/lib/format';
 import { LANGUAGES, languageName } from '@/lib/languages';
@@ -61,6 +62,8 @@ function UploadForShorts({ onStarted }: { onStarted: (sourceId: string) => void 
 
 function ClipCard({ clip, onDelete }: { clip: ShortClip; onDelete: (c: ShortClip) => void }) {
     const { getToken } = useAuth();
+    const [title, setTitle] = useState(clip.title);
+    const [renaming, setRenaming] = useState(false);
     const [dubOpen, setDubOpen] = useState(false);
     const [busyLang, setBusyLang] = useState<string | null>(null);
     const start = Number(clip.start_time_s);
@@ -89,9 +92,21 @@ function ClipCard({ clip, onDelete }: { clip: ShortClip; onDelete: (c: ShortClip
                 {clip.clip_url && <video src={clip.clip_url} controls playsInline preload="metadata" className="aspect-video w-full" />}
             </div>
             <div className="flex flex-1 flex-col p-4">
-                <div className="flex items-start justify-between gap-3">
-                    <h3 className="text-sm font-medium leading-snug">{clip.title}</h3>
-                    <span className="shrink-0 font-mono text-xs text-ink-3 tabular">{formatClock(end - start)}</span>
+                <div className="flex items-start justify-between gap-2">
+                    {renaming ? (
+                        <RenameField name={title} label="Short name" editing onEditingChange={setRenaming}
+                            save={(next) => renameShort(clip.short_id, next, getToken).then((r) => r.title)}
+                            onRenamed={(t) => t && setTitle(t)} inputClassName="h-9 text-sm font-medium" />
+                    ) : (
+                        <>
+                            <h3 className="min-w-0 text-sm font-medium leading-snug">{title}</h3>
+                            <span className="ml-auto flex shrink-0 items-center gap-1">
+                                <span className="font-mono text-xs text-ink-3 tabular">{formatClock(end - start)}</span>
+                                <RenameField name={title} editing={false} onEditingChange={setRenaming}
+                                    save={async () => title} onRenamed={() => { }} className="-my-1.5 size-8 text-ink-4" />
+                            </span>
+                        </>
+                    )}
                 </div>
                 <p className="mt-0.5 font-mono text-xs text-ink-4 tabular">{formatClock(start)} to {formatClock(end)}</p>
                 {clip.description && <p className="mt-2 line-clamp-2 text-[13px] leading-relaxed text-ink-3">{clip.description}</p>}
@@ -130,8 +145,11 @@ function ClipCard({ clip, onDelete }: { clip: ShortClip; onDelete: (c: ShortClip
 
 /* ── Clips of one source ──────────────────────────────────────────────── */
 
-function SourceClips({ sourceId, waiting, sourceName }: { sourceId: string; waiting: boolean; sourceName: string }) {
+function SourceClips({ sourceId, waiting, sourceName }: { sourceId: string; waiting: boolean; sourceName: string | null }) {
     const { getToken } = useAuth();
+    const [renamedTo, setRenamedTo] = useState<string | null>(null);
+    const [renaming, setRenaming] = useState(false);
+    const title = renamedTo ?? sourceName ?? 'Shorts';
     const [clips, setClips] = useState<ShortClip[] | null>(null);
     const [startedAt] = useState(() => Date.now());
     const [pending, setPending] = useState<ShortClip | null>(null);
@@ -172,7 +190,17 @@ function SourceClips({ sourceId, waiting, sourceName }: { sourceId: string; wait
             <Link href="/shorts" className="inline-flex items-center gap-1.5 text-sm text-ink-3 transition-colors hover:text-ink">
                 <ArrowLeft className="size-4" aria-hidden /> Shorts
             </Link>
-            <PageHeader title={sourceName} description={clips && clips.length > 0 ? `${clips.length} ${clips.length === 1 ? 'Short' : 'Shorts'}` : undefined} />
+            <div className="mb-8 mt-4">
+                <div className="flex min-w-0 items-center gap-1.5">
+                    {!renaming && <h1 className="truncate text-[26px] font-semibold leading-tight tracking-[-0.025em]">{title}</h1>}
+                    {sourceName && <RenameField name={title} label="video name" editing={renaming} onEditingChange={setRenaming}
+                        save={(next) => renameProject(sourceId, next, getToken).then((r) => r.title)}
+                        onRenamed={(t) => t && setRenamedTo(t)} inputClassName="h-11 text-[20px] font-semibold" />}
+                </div>
+                {clips && clips.length > 0 && (
+                    <p className="mt-1.5 text-[15px] text-ink-3">{clips.length} {clips.length === 1 ? 'Short' : 'Shorts'}</p>
+                )}
+            </div>
 
             {clips === null && (
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -244,7 +272,7 @@ function Shorts() {
 
     if (sourceId) {
         const source = sources?.find((s) => s.source_job_id === sourceId);
-        const name = sourceName?.id === sourceId ? sourceName.name : source ? (source.display_name || fileName(source.input_file)) : 'Shorts';
+        const name = sourceName?.id === sourceId ? sourceName.name : source ? (source.display_name || fileName(source.input_file)) : null;
         return <SourceClips key={sourceId} sourceId={sourceId} waiting={params.get('new') === '1'} sourceName={name} />;
     }
 

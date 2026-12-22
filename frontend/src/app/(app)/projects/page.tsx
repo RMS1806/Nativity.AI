@@ -8,7 +8,7 @@ import { useAuth } from '@clerk/nextjs';
 import { AudioLines, ChevronRight, Clapperboard, Plus, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { LinkButton, PageHeader, Panel, Skeleton, StatusBadge } from '@/components/ui';
-import { deleteProject, errorMessage, getHistory } from '@/lib/api';
+import { deleteProject, errorMessage, getHistory, renameProject } from '@/lib/api';
 import { cn, fileName, formatSize, formatWhen } from '@/lib/format';
 import { languageName } from '@/lib/languages';
 import type { HistoryResponse, Project } from '@/types';
@@ -21,6 +21,8 @@ function ProjectRow({ project, onDelete, onRenamed }:
     const Icon = audio ? AudioLines : Clapperboard;
     const name = project.title || fileName(project.input_file);
     const [renaming, setRenaming] = useState(false);
+    const { getToken } = useAuth();
+    const save = (next: string) => renameProject(project.job_id, next, getToken).then((r) => r.title);
     return (
         <li className="group relative flex items-center gap-4 px-4 py-3.5 transition-colors duration-150 hover:bg-hover sm:px-5">
             <span className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-sunken">
@@ -29,7 +31,7 @@ function ProjectRow({ project, onDelete, onRenamed }:
             <div className="min-w-0 flex-1">
                 {renaming ? (
                     <div className="relative z-10 flex">
-                        <RenameField jobId={project.job_id} name={name} editing onEditingChange={setRenaming}
+                        <RenameField name={name} save={save} allowEmpty label="project name" editing onEditingChange={setRenaming}
                             inputClassName="h-9 text-sm font-medium" onRenamed={(title) => onRenamed(project.job_id, title)} />
                     </div>
                 ) : (
@@ -44,7 +46,7 @@ function ProjectRow({ project, onDelete, onRenamed }:
             </div>
             {!renaming && <StatusBadge status={project.status} />}
             {!renaming && (
-                <RenameField jobId={project.job_id} name={name} editing={false} onEditingChange={setRenaming} onRenamed={() => { }}
+                <RenameField name={name} save={save} editing={false} onEditingChange={setRenaming} onRenamed={() => { }}
                     className="relative z-10 size-9 text-ink-4 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100" />
             )}
             <button

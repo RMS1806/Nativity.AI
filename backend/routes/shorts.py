@@ -20,6 +20,13 @@ class GenerateShortsRequest(BaseModel):
     target_count: int = Field(default=5, ge=1, le=10)
 
 
+class RenameShortRequest(BaseModel):
+    title: str = Field(max_length=200)
+
+
+MAX_TITLE_LENGTH = 120
+
+
 class GenerateShortsFromUploadRequest(BaseModel):
     file_key: str
     target_count: int = Field(default=5, ge=1, le=10)
@@ -65,6 +72,17 @@ def list_shorts_for_source(source_job_id: str, user_id: str = Depends(get_curren
     for short in shorts:
         short["clip_url"] = s3_service.download_url(short.get("s3_key"))
     return {"success": True, "shorts": shorts, "count": len(shorts)}
+
+
+@router.patch("/{short_id}")
+def rename_short(short_id: str, req: RenameShortRequest, user_id: str = Depends(get_current_user_id)):
+    """Rename a Short. Dubs made from it pick up the new name too."""
+    title = " ".join(req.title.split())[:MAX_TITLE_LENGTH]
+    if not title:
+        raise HTTPException(status_code=400, detail="Give the Short a name.")
+    if not db_service.rename_short(short_id, user_id, title):
+        raise HTTPException(status_code=404, detail="Short not found")
+    return {"short_id": short_id, "title": title}
 
 
 @router.delete("/{short_id}")

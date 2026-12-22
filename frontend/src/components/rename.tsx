@@ -1,44 +1,45 @@
 'use client';
 
 import { useState } from 'react';
-import { useAuth } from '@clerk/nextjs';
 import { Check, Pencil, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { errorMessage, renameProject } from '@/lib/api';
+import { errorMessage } from '@/lib/api';
 import { cn } from '@/lib/format';
 
 const MAX = 120;
 
 /**
- * A project name that can be edited in place. Enter saves, Escape cancels,
- * an empty name goes back to the file name.
+ * A name that can be edited in place: a pencil button, then a text box where
+ * Enter saves and Escape cancels. `save` stores the name and returns the name
+ * to show afterwards. With `allowEmpty`, an empty name resets to the default.
  */
-export function RenameField({ jobId, name, onRenamed, className, inputClassName, editing, onEditingChange }: {
-    jobId: string;
+export function RenameField({ name, save, onRenamed, editing, onEditingChange, allowEmpty = false, label = 'name', className, inputClassName }: {
     name: string;
+    save: (name: string) => Promise<string | null>;
     onRenamed: (title: string | null) => void;
-    className?: string;
-    inputClassName?: string;
     editing: boolean;
     onEditingChange: (editing: boolean) => void;
+    allowEmpty?: boolean;
+    label?: string;
+    className?: string;
+    inputClassName?: string;
 }) {
-    const { getToken } = useAuth();
     const [draft, setDraft] = useState(name);
     const [saving, setSaving] = useState(false);
 
     const start = () => { setDraft(name); onEditingChange(true); };
 
-    const save = async () => {
+    const submit = async () => {
         const next = draft.trim().replace(/\s+/g, ' ');
         if (next === name) { onEditingChange(false); return; }
+        if (!next && !allowEmpty) { toast.error(`Give it a ${label} first.`); return; }
         setSaving(true);
         try {
-            const { title } = await renameProject(jobId, next, getToken);
-            onRenamed(title);
+            onRenamed(await save(next));
             onEditingChange(false);
-            toast.success(next ? 'Project renamed' : 'Name reset to the file name');
+            toast.success(next ? 'Renamed' : 'Name reset to the file name');
         } catch (err) {
-            toast.error(errorMessage(err, 'Could not rename the project.'));
+            toast.error(errorMessage(err, 'Could not rename it.'));
         } finally {
             setSaving(false);
         }
@@ -54,10 +55,7 @@ export function RenameField({ jobId, name, onRenamed, className, inputClassName,
     }
 
     return (
-        <form
-            className="flex min-w-0 flex-1 items-center gap-1.5"
-            onSubmit={(e) => { e.preventDefault(); void save(); }}
-        >
+        <form className="flex min-w-0 flex-1 items-center gap-1.5" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
             <input
                 autoFocus
                 value={draft}
@@ -66,8 +64,8 @@ export function RenameField({ jobId, name, onRenamed, className, inputClassName,
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); onEditingChange(false); } }}
                 onFocus={(e) => e.currentTarget.select()}
-                aria-label="Project name"
-                placeholder="Leave empty to use the file name"
+                aria-label={label.charAt(0).toUpperCase() + label.slice(1)}
+                placeholder={allowEmpty ? 'Leave empty to use the file name' : undefined}
                 className={cn('min-w-0 flex-1 rounded-[var(--radius-control)] border border-accent bg-field px-3 text-ink outline-none placeholder:text-ink-4', inputClassName)}
             />
             <button type="submit" disabled={saving} aria-label="Save name"

@@ -210,6 +210,13 @@ class DBService:
         )
         return bool(row)
 
+    def rename_short(self, short_id: str, user_id: str, title: str) -> bool:
+        _, rowcount = self._execute(
+            "UPDATE shorts SET title = %s, updated_at = %s WHERE short_id = %s AND user_id = %s",
+            (title, utc_now(), short_id, user_id),
+        )
+        return rowcount > 0
+
     def delete_short(self, short_id: str, user_id: str) -> Optional[Dict[str, Any]]:
         row, _ = self._execute(
             "DELETE FROM shorts WHERE short_id = %s AND user_id = %s RETURNING *",

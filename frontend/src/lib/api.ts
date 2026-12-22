@@ -129,6 +129,11 @@ export async function getShorts(sourceJobId: string, getToken: TokenGetter): Pro
     return data.shorts;
 }
 
+export async function renameShort(shortId: string, title: string, getToken: TokenGetter): Promise<{ title: string }> {
+    const { data } = await api.patch<{ title: string }>(`/api/shorts/${shortId}`, { title }, { headers: await bearer(getToken) });
+    return data;
+}
+
 export async function deleteShort(shortId: string, getToken: TokenGetter): Promise<void> {
     await api.delete(`/api/shorts/${shortId}`, { headers: await bearer(getToken) });
 }

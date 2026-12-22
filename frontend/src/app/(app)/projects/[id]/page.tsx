@@ -10,7 +10,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog';
 import { Button, LinkButton, Panel, Skeleton, StatusBadge } from '@/components/ui';
 import { RenameField } from '@/components/rename';
 import { ComparePlayer, CulturalNotes, DownloadRow, JobProgress, Script, YouTubeDetails } from '@/components/project-parts';
-import { deleteProject, errorMessage, generateMetadata, generateShorts, getJob } from '@/lib/api';
+import { deleteProject, errorMessage, renameProject, generateMetadata, generateShorts, getJob } from '@/lib/api';
 import { cn, fileName, formatSize, formatWhen } from '@/lib/format';
 import { languageName } from '@/lib/languages';
 import { downloadSrt } from '@/lib/srt-utils';
@@ -121,8 +121,10 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
                     <div className="flex min-w-0 items-center gap-1.5">
                         {!renaming && <h1 className="truncate text-[26px] font-semibold leading-tight tracking-[-0.025em]">{name}</h1>}
                         <RenameField
-                            jobId={job.job_id}
                             name={name}
+                            save={(next) => renameProject(id, next, getToken).then((r) => r.title)}
+                            allowEmpty
+                            label="project name"
                             editing={renaming}
                             onEditingChange={setRenaming}
                             inputClassName="h-11 text-[20px] font-semibold"

@@ -31,7 +31,7 @@ Controls 8px radius, panels 12px, dialogs 14px. Elevation is a hairline border. 
 - `confirm-dialog.tsx`: native `<dialog>` for destructive confirmations only.
 - `dropzone.tsx`: video picker with preview, size, duration and upload progress.
 - `app-shell.tsx`: 248px sidebar on desktop (New dub, Projects, Shorts, account), top bar plus full-screen menu on mobile.
-- `rename.tsx`: inline rename (Enter saves, Escape cancels, empty resets to the file name).
+- `rename.tsx`: inline rename for projects, Shorts and Shorts source videos (Enter saves, Escape cancels; for projects an empty name resets to the file name).
 - `project-parts.tsx`: JobProgress, ComparePlayer (Dubbed / Original switch keeping time), DownloadRow, Script, CulturalNotes, YouTubeDetails.
 
 ## Motion

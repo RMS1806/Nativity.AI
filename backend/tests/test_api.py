@@ -208,3 +208,29 @@ def test_rename_beats_short_title(client, fake_db):
     assert client.get("/api/video/job/loc").json()["title"] == "clip (Short)"
     client.patch("/api/video/loc", json={"name": "Hindi teaser"})
     assert client.get("/api/video/job/loc").json()["title"] == "Hindi teaser"
+
+
+def test_rename_short(client, fake_db):
+    fake_db.create_short("s1", "src", "user_a", "Welcome to the Kitchen", 0, 5, "shorts/src/s1.mp4")
+    fake_db.create_short("s2", "src", "user_b", "theirs", 0, 5, "shorts/src/s2.mp4")
+    fake_db.create_job("dub", "user_a", "shorts/src/s1.mp4", "hindi")
+
+    r = client.patch("/api/shorts/s1", json={"title": "  Poha in   60 seconds "})
+    assert r.status_code == 200 and r.json()["title"] == "Poha in 60 seconds"
+    assert client.get("/api/shorts/source/src").json()["shorts"][0]["title"] == "Poha in 60 seconds"
+    # a dub made from the Short follows the new name; the clip file is untouched
+    assert client.get("/api/video/job/dub").json()["title"] == "Poha in 60 seconds (Short)"
+    assert fake_db.shorts["s1"]["s3_key"] == "shorts/src/s1.mp4"
+
+    assert client.patch("/api/shorts/s1", json={"title": "   "}).status_code == 400
+    assert len(client.patch("/api/shorts/s1", json={"title": "z" * 150}).json()["title"]) == 120
+    assert client.patch("/api/shorts/s2", json={"title": "mine"}).status_code == 404
+    assert fake_db.shorts["s2"]["title"] == "theirs"
+
+
+def test_rename_shorts_source_video(client, fake_db):
+    """The source video on the Shorts page is a job, so the project rename covers it."""
+    r = client.post("/api/shorts/generate-from-upload", json={"file_key": own_key("raw.mp4")})
+    source_id = r.json()["source_job_id"]
+    assert client.patch(f"/api/video/{source_id}", json={"name": "Full cooking episode"}).status_code == 200
+    assert client.get(f"/api/video/job/{source_id}").json()["title"] == "Full cooking episode"
