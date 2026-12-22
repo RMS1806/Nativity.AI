@@ -5,7 +5,8 @@ import { usePathname } from 'next/navigation';
 import { useState } from 'react';
 import { UserButton, useUser } from '@clerk/nextjs';
 import { FolderOpen, Menu, Plus, Scissors, X } from 'lucide-react';
-import { Logo, buttonClass } from '@/components/ui';
+import { buttonClass } from '@/components/ui';
+import { Logo } from '@/components/logo';
 import { cn } from '@/lib/format';
 
 const NAV = [
@@ -68,7 +69,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             {/* Desktop sidebar */}
             <aside className="fixed inset-y-0 left-0 hidden w-[248px] flex-col border-r border-line bg-panel px-3 py-4 lg:flex">
-                <Link href="/projects" className="mb-6 px-2.5"><Logo /></Link>
+                <Link href="/projects" aria-label="Nativity.Ai projects" className="mb-6 self-start px-2.5"><Logo /></Link>
                 <Link href="/new" className={buttonClass('primary', 'md', 'mb-5 w-full justify-start px-3')}>
                     <Plus className="size-4" aria-hidden /> New dub
                 </Link>
@@ -78,7 +79,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             {/* Mobile top bar */}
             <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-panel/95 px-4 backdrop-blur lg:hidden">
-                <Link href="/projects"><Logo /></Link>
+                <Link href="/projects" aria-label="Nativity.Ai projects"><Logo /></Link>
                 <div className="flex items-center gap-2">
                     <Link href="/new" className={buttonClass('primary', 'sm')}><Plus className="size-4" aria-hidden />New dub</Link>
                     <button

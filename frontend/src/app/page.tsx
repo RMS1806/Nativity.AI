@@ -3,7 +3,8 @@ import { SignedIn, SignedOut, SignInButton, SignUpButton } from '@clerk/nextjs';
 import {
     ArrowRight, AudioLines, Captions, Check, Clapperboard, Download, MessageCircle, Scissors, Type,
 } from 'lucide-react';
-import { Logo, buttonClass } from '@/components/ui';
+import { buttonClass } from '@/components/ui';
+import { Logo } from '@/components/logo';
 
 /* ── Product frame: the finished-project screen, built in HTML ────────── */
 
@@ -20,7 +21,7 @@ const LANES = [
 
 function ProductFrame() {
     return (
-        <div className="overflow-hidden rounded-[14px] border border-line bg-panel shadow-[var(--shadow-frame)]" aria-label="A finished Hindi dub in Nativity" role="img">
+        <div className="overflow-hidden rounded-[14px] border border-line bg-panel shadow-[var(--shadow-frame)]" aria-label="A finished Hindi dub in Nativity.Ai" role="img">
             <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">
                 <div className="flex min-w-0 items-center gap-2.5">
                     <span className="grid size-7 shrink-0 place-items-center rounded-md bg-sunken"><Clapperboard className="size-3.5 text-ink-2" /></span>
@@ -113,7 +114,7 @@ export default function Home() {
 
             <header className="sticky top-0 z-30 border-b border-line/70 bg-canvas/85 backdrop-blur">
                 <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between px-5 sm:px-8">
-                    <Link href="/" aria-label="Nativity.ai home"><Logo /></Link>
+                    <Link href="/" aria-label="Nativity.Ai home"><Logo /></Link>
                     <nav className="hidden items-center gap-7 text-sm text-ink-2 md:flex" aria-label="Sections">
                         <a href="#how" className="transition-colors hover:text-ink">How it works</a>
                         <a href="#outputs" className="transition-colors hover:text-ink">What you get</a>
@@ -252,7 +253,7 @@ export default function Home() {
             <footer className="border-t border-line">
                 <div className="mx-auto flex max-w-[1200px] flex-col gap-4 px-5 py-8 text-sm text-ink-3 sm:flex-row sm:items-center sm:justify-between sm:px-8">
                     <Logo />
-                    <span>© 2026 Nativity.ai</span>
+                    <span>© 2026 Nativity.Ai</span>
                 </div>
             </footer>
         </div>
